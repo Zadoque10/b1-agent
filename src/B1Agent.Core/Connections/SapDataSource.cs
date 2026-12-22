@@ -25,4 +25,8 @@ public sealed record SapDataSource(
     ISapB1Client Reader,
     ISapB1Writer Writer,
     bool WritesAllowed,
-    ConnectionInfo? Connection);
+    ConnectionInfo? Connection)
+{
+    /// <summary>The visitor's connection was closed for being idle. They have to connect again, or disconnect to use the default.</summary>
+    public bool IsClosed { get; init; }
+}

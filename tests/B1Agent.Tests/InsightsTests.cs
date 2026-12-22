@@ -182,4 +182,46 @@ public class InsightsTests
         Assert.False(result!.CanShipNow);
         Assert.Equal(Today.AddDays(3), result.FullQuantityDate);
     }
+
+    [Fact]
+    public async Task Demo_company_looks_the_same_after_the_server_has_run_for_months()
+    {
+        var demo = new Demo();
+        var before = await demo.Insights.GetDailyBriefAsync();
+        demo.Time.Advance(TimeSpan.FromDays(90));
+        var after = await demo.Insights.GetDailyBriefAsync();
+
+        Assert.Equal(before.Date.AddDays(90), after.Date);
+        Assert.Equal((before.OverdueInvoices, before.LateOrders, before.ReceivablesOverdue), (after.OverdueInvoices, after.LateOrders, after.ReceivablesOverdue));
+        Assert.Equal(before.LateOrderList[0].DueDate.AddDays(90), after.LateOrderList[0].DueDate);
+    }
+
+    [Fact]
+    public void Aging_keeps_a_renamed_customer_together_under_the_latest_name()
+    {
+        var old = Invoice("A", 100, 45) with { CardName = "Old name", DocDate = Today.AddDays(-90) };
+        var customer = Assert.Single(Calculations.Aging([Invoice("A", 200, 5), old], Today).Customers);
+
+        Assert.Equal(("A Inc", 300m), (customer.CardName, customer.TotalOverdue));
+    }
+
+    [Fact]
+    public void Availability_gives_no_date_when_it_depends_on_a_purchase_order_that_is_already_late()
+    {
+        IncomingSupply[] supply = [new(49, "Acme", "01", 25, Today.AddDays(-20)), new(50, "Acme", "01", 10, Today.AddDays(5))];
+
+        var needsLateOrder = Calculations.Availability(Printer, supply, 50, null, Today);
+        var coveredWithoutIt = Calculations.Availability(Printer, supply, 40, null, Today);
+
+        Assert.Null(needsLateOrder.FullQuantityDate);
+        Assert.Contains("no reliable ship date", needsLateOrder.Summary);
+        Assert.Equal(Today.AddDays(5), coveredWithoutIt.FullQuantityDate);
+    }
+
+    [Fact]
+    public async Task Price_for_an_unknown_customer_says_so_instead_of_passing_off_the_default_price()
+    {
+        var price = await new Demo().Insights.GetPriceAsync("A00001", "NOPE");
+        Assert.StartsWith("No business partner with code 'NOPE'.", price!.Note);
+    }
 }

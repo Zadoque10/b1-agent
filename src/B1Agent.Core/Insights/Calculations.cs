@@ -1,3 +1,4 @@
+using System.Globalization;
 using B1Agent.Core.SapB1;
 
 namespace B1Agent.Core.Insights;
@@ -8,20 +9,24 @@ namespace B1Agent.Core.Insights;
 /// </summary>
 public static class Calculations
 {
+    // The texts below go to an English UI and to the model, so they must read the same whatever the server's
+    // regional settings are ("2.000,00" would be misread as two).
+    private static string Text(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
+
     // ---------------------------------------------------------------- aging
 
     public static AgingReport Aging(IEnumerable<DocumentSummary> openInvoices, DateOnly asOf)
     {
         var customers = openInvoices
             .Where(i => i.OpenBalance != 0)
-            .GroupBy(i => (i.CardCode, i.CardName))
+            .GroupBy(i => i.CardCode) // not by name: documents keep the name the customer had at the time
             .Select(g =>
             {
                 decimal Bucket(Func<int, bool> inBucket) => g.Where(i => inBucket(i.DaysOverdue)).Sum(i => i.OpenBalance);
                 var total = g.Sum(i => i.OpenBalance);
                 var notDue = Bucket(d => d <= 0);
                 return new CustomerAging(
-                    g.Key.CardCode, g.Key.CardName,
+                    g.Key, g.MaxBy(i => i.DocDate)!.CardName,
                     notDue, Bucket(d => d is >= 1 and <= 30), Bucket(d => d is >= 31 and <= 60),
                     Bucket(d => d is >= 61 and <= 90), Bucket(d => d > 90),
                     total, total - notDue, g.Max(i => i.DaysOverdue), g.Count());
@@ -57,17 +62,17 @@ public static class Calculations
         if (bp.CreditLimit <= 0)
             Raise(CreditVerdict.Review, "No credit limit is set for this customer.");
         else if (after > bp.CreditLimit)
-            Raise(CreditVerdict.Block, $"The order would take exposure to {after:N2}, {after - bp.CreditLimit:N2} over the {bp.CreditLimit:N2} credit limit.");
+            Raise(CreditVerdict.Block, Text($"The order would take exposure to {after:N2}, {after - bp.CreditLimit:N2} over the {bp.CreditLimit:N2} credit limit."));
 
         if (oldest > policy.BlockWhenOverdueDays)
             Raise(CreditVerdict.Block, $"An invoice is {oldest} days overdue (block above {policy.BlockWhenOverdueDays}).");
         else if (oldest > policy.ReviewWhenOverdueDays)
             Raise(CreditVerdict.Review, $"An invoice is {oldest} days overdue (review above {policy.ReviewWhenOverdueDays}).");
         else if (overdueAmount > 0)
-            reasons.Add($"{overdueAmount:N2} is overdue, the oldest by {oldest} days, within policy.");
+            reasons.Add(Text($"{overdueAmount:N2} is overdue, the oldest by {oldest} days, within policy."));
 
         if (verdict == CreditVerdict.Approve && headroom is not null)
-            reasons.Add($"Within the credit limit, with {headroom:N2} of headroom after this order.");
+            reasons.Add(Text($"Within the credit limit, with {headroom:N2} of headroom after this order."));
 
         return new CreditCheck(bp.CardCode, bp.CardName, orderAmount, bp.CreditLimit, exposure, after, headroom,
             overdueAmount, oldest, verdict.ToString(), reasons);
@@ -87,13 +92,14 @@ public static class Calculations
             .OrderBy(s => s.ExpectedDate)
             .ToList();
 
+        // A purchase order past its expected date will arrive some day, but nobody knows which, so it cannot back a date.
         DateOnly? fullDate = availableNow >= requested ? today : null;
         var cumulative = availableNow;
-        foreach (var s in supply)
+        foreach (var s in supply.Where(s => s.ExpectedDate >= today))
         {
             if (fullDate is not null) break;
             cumulative += s.Quantity;
-            if (cumulative >= requested) fullDate = s.ExpectedDate < today ? today : s.ExpectedDate;
+            if (cumulative >= requested) fullDate = s.ExpectedDate;
         }
 
         var shortfall = Math.Max(0m, requested - (availableNow + supply.Sum(s => s.Quantity)));
@@ -101,10 +107,12 @@ public static class Calculations
         var canShipNow = availableNow >= requested;
 
         var summary = canShipNow
-            ? $"Yes: {availableNow:N0} available {where} now, enough for {requested:N0}."
+            ? Text($"Yes: {availableNow:#,0.##} available {where} now, enough for {requested:#,0.##}.")
             : fullDate is not null
-                ? $"Not today: {Math.Max(0, availableNow):N0} available {where} now. The full {requested:N0} can ship from {fullDate:yyyy-MM-dd}, when incoming purchase orders arrive."
-                : $"Not enough: {Math.Max(0, availableNow):N0} available {where} now and open purchase orders still leave {shortfall:N0} short. A new purchase is needed.";
+                ? Text($"Not today: {Math.Max(0, availableNow):#,0.##} available {where} now. The full {requested:#,0.##} can ship from {fullDate:yyyy-MM-dd}, when incoming purchase orders arrive.")
+                : shortfall == 0
+                ? Text($"Not today: {Math.Max(0, availableNow):#,0.##} available {where} now. Open purchase orders would cover {requested:#,0.##}, but some are past their expected date, so there is no reliable ship date. Check with purchasing.")
+                : Text($"Not enough: {Math.Max(0, availableNow):#,0.##} available {where} now and open purchase orders still leave {shortfall:#,0.##} short. A new purchase is needed.");
 
         return new Availability(stock.ItemCode, stock.ItemName, whs, requested, availableNow, canShipNow, fullDate, shortfall, supply, summary);
     }

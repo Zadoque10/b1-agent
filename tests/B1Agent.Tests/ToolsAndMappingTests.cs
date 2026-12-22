@@ -90,7 +90,7 @@ public class ToolsAndMappingTests
     public void Exposes_tools_with_descriptions_and_none_that_writes_to_SAP()
     {
         var tools = Tools().AsAITools();
-        Assert.Equal(14, tools.Count);
+        Assert.Equal(15, tools.Count);
         Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Description)));
         Assert.DoesNotContain(tools, t => t.Name.StartsWith("create") || t.Name.StartsWith("update") ||
                                           t.Name.StartsWith("delete") || t.Name.Contains("confirm"));
@@ -107,9 +107,10 @@ public class ToolsAndMappingTests
         public Task<IReadOnlyList<DocumentSummary>> GetOpenInvoicesAsync(string? c, int t, CancellationToken ct) => throw Fail();
         public Task<IReadOnlyList<DocumentSummary>> GetAllOpenInvoicesAsync(string? c, CancellationToken ct) => throw Fail();
         public Task<IReadOnlyList<DocumentSummary>> GetLateSalesOrdersAsync(int t, CancellationToken ct) => throw Fail();
+        public Task<IReadOnlyList<DocumentSummary>> GetAllLateSalesOrdersAsync(CancellationToken ct) => throw Fail();
         public Task<IReadOnlyList<IncomingSupply>> GetIncomingSupplyAsync(string i, CancellationToken ct) => throw Fail();
         public Task<IReadOnlyList<ItemStockLevel>> GetStockLevelsAsync(CancellationToken ct) => throw Fail();
         public Task<ItemPricing?> GetItemPricingAsync(string i, CancellationToken ct) => throw Fail();
-        public Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithBalanceAsync(CancellationToken ct) => throw Fail();
+        public Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithExposureAsync(CancellationToken ct) => throw Fail();
     }
 }

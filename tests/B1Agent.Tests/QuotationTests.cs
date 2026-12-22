@@ -1,14 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
 using B1Agent.Core.Actions;
 using B1Agent.Core.Agent;
 using B1Agent.Core.Connections;
 using B1Agent.Core.SapB1;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace B1Agent.Tests;
 
@@ -98,7 +96,7 @@ public class QuotationTests
             }),
             ScriptedChatClient.Text("Your quotation for Norm Thompson is ready for review: USD 2,250.00."));
 
-        var agent = new B1ChatAgent(new ChatClientBuilder(llm).UseFunctionInvocation().Build(), demo.Tools, demo.Quotations);
+        var agent = new B1ChatAgent(new ChatClientBuilder(llm).UseFunctionInvocation().Build(), demo.Tools, demo.Insights, demo.Quotations);
         var reply = await agent.AskAsync([new ChatTurn("user", "Quote 5 A00001 for Norm Thompson")]);
 
         var proposal = Assert.Single(reply.PendingActions);
@@ -141,31 +139,89 @@ public class QuotationTests
         Assert.Equal(ActionStatus.Pending, demo.Quotations.Get(proposal.ActionId)!.Status);
     }
 
-    private static WebApplicationFactory<Program> AppWith(IChatClient llm) =>
-        new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureTestServices(s =>
-        {
-            s.AddChatClient(llm).UseFunctionInvocation();
-            s.AddScoped<B1ChatAgent>();
-        }));
+    [Fact]
+    public async Task When_SAP_does_not_answer_the_proposal_cannot_be_sent_a_second_time()
+    {
+        var demo = new Demo();
+        var writer = new FailingWriter(new WriteOutcomeUnknownException("timeout"));
+        var quotations = demo.As("browser-1", writer: writer);
+        var proposal = await quotations.PrepareAsync("C20000", [new("A00001", 1)]);
 
-    // The session cookie is Secure, so the test client talks https.
-    private static HttpClient Browser(WebApplicationFactory<Program> app) =>
-        app.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
+        var first = await Assert.ThrowsAsync<ActionException>(() => quotations.ConfirmAsync(proposal.ActionId));
+        var second = await Assert.ThrowsAsync<ActionException>(() => quotations.ConfirmAsync(proposal.ActionId));
 
-    private static ScriptedChatClient QuoteFor(string card) => new(
-        ScriptedChatClient.ToolCall(B1Tools.PrepareQuotationTool, new()
+        Assert.Contains($"ref {proposal.ActionId}", first.Message); // what to look for in SAP
+        Assert.Equal(first.Message, second.Message);
+        Assert.Equal(1, writer.Attempts);
+        Assert.Equal(ActionStatus.Unknown, quotations.Get(proposal.ActionId)!.Status);
+    }
+
+    [Fact]
+    public async Task When_SAP_rejects_the_quotation_the_user_can_confirm_again()
+    {
+        var demo = new Demo();
+        var quotations = demo.As("browser-1", writer: new FailingWriter(new ServiceLayerException("Item is inactive", 400)));
+        var proposal = await quotations.PrepareAsync("C20000", [new("A00001", 1)]);
+
+        await Assert.ThrowsAsync<ServiceLayerException>(() => quotations.ConfirmAsync(proposal.ActionId));
+
+        Assert.Equal(ActionStatus.Pending, quotations.Get(proposal.ActionId)!.Status);
+        await demo.Quotations.ConfirmAsync(proposal.ActionId);
+        Assert.Single(demo.Sap.CreatedQuotations);
+    }
+
+    [Fact]
+    public async Task Two_lines_for_the_same_item_share_its_stock()
+    {
+        // 103 units of A00001 are available.
+        var proposal = await new Demo().Quotations.PrepareAsync("C20000", [new("A00001", 60), new("A00001", 60)]);
+        Assert.Equal([true, false], proposal.Lines.Select(l => l.CanShipNow));
+    }
+
+    [Fact]
+    public async Task Items_priced_in_different_currencies_are_not_added_up()
+    {
+        var sap = DispatchProxy.Create<ISapB1Client, EuroPriceForA00005>();
+        ((EuroPriceForA00005)(object)sap).Inner = new Demo().Sap;
+
+        var ex = await Assert.ThrowsAsync<ActionException>(() => new Demo(sap).Quotations.PrepareAsync("C20000", TwoPrinters));
+        Assert.Contains("different currencies (USD, EUR)", ex.Message);
+    }
+
+    /// <summary>The demo company, except that one item is priced in euros.</summary>
+    public class EuroPriceForA00005 : DispatchProxy
+    {
+        public ISapB1Client Inner { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
+            method!.Name == nameof(ISapB1Client.GetItemPricingAsync) && (string)args![0]! == "A00005"
+                ? Task.FromResult<ItemPricing?>(new ItemPricing("A00005", "Printer", [new PriceListPrice(1, 900m, "EUR")]))
+                : method.Invoke(Inner, args);
+    }
+
+    private sealed class FailingWriter(Exception failure) : ISapB1Writer
+    {
+        public int Attempts { get; private set; }
+
+        public Task<CreatedDocument> CreateSalesQuotationAsync(QuotationDraft draft, CancellationToken ct = default)
         {
-            ["cardCode"] = card,
-            ["lines"] = new[] { new { itemCode = "C00007", quantity = 10 } }
-        }),
-        ScriptedChatClient.Text("Ready for your review."));
+            Attempts++;
+            return Task.FromException<CreatedDocument>(failure);
+        }
+
+        public Task<CreatedDocument> CreateSalesOrderAsync(SalesOrderDraft draft, CancellationToken ct = default)
+        {
+            Attempts++;
+            return Task.FromException<CreatedDocument>(failure);
+        }
+    }
 
     [Fact]
     public async Task Confirm_endpoint_creates_the_quotation_once_and_only_for_the_session_that_asked()
     {
-        await using var app = AppWith(QuoteFor("C42000"));
-        var browser = Browser(app);
-        var other = Browser(app);
+        await using var app = TestChat.AppWith(TestChat.QuoteFor("C42000"));
+        var browser = TestChat.Browser(app);
+        var other = TestChat.Browser(app);
 
         var chat = await browser.PostAsJsonAsync("/api/chat", new { messages = new[] { new { role = "user", content = "Quote 10 C00007 for Mashina" } } });
         var reply = await chat.Content.ReadFromJsonAsync<JsonElement>();
@@ -184,7 +240,7 @@ public class QuotationTests
     [Fact]
     public async Task Brief_endpoint_works_without_an_LLM()
     {
-        await using var app = new WebApplicationFactory<Program>();
+        await using var app = new TestApp();
         var brief = await app.CreateClient().GetFromJsonAsync<JsonElement>("/api/brief");
 
         Assert.Equal(9, brief.GetProperty("overdueInvoices").GetInt32());

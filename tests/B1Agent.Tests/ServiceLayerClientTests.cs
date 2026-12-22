@@ -202,12 +202,119 @@ public class ServiceLayerClientTests
         });
 
         var created = await client.CreateSalesQuotationAsync(new QuotationDraft(
-            "C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m)], "ref abc"));
+            "C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m, "USD")], "ref abc"));
 
         Assert.Equal(2045, created.DocNum);
         Assert.EndsWith("/Quotations", handler.Requests.Last().RequestUri!.AbsolutePath);
         // Service Layer property names are case-sensitive.
         Assert.Contains("\"DocDueDate\":\"2026-10-23\"", body);
-        Assert.Contains("\"DocumentLines\":[{\"ItemCode\":\"A00001\",\"Quantity\":3,\"UnitPrice\":450", body);
+        Assert.Contains("\"DocumentLines\":[{\"ItemCode\":\"A00001\",\"Quantity\":3,\"UnitPrice\":450,\"Currency\":\"USD\"}]", body);
+    }
+
+    [Fact]
+    public async Task Sales_order_is_posted_as_a_copy_of_the_quotation_lines()
+    {
+        string? body = null;
+        var (client, handler) = Create(r =>
+        {
+            if (r.RequestUri!.AbsolutePath.EndsWith("/Login")) return FakeServiceLayerHandler.Json(LoginOk);
+            body = r.Content!.ReadAsStringAsync().Result;
+            return FakeServiceLayerHandler.Json("""{"DocEntry":91,"DocNum":3001}""", HttpStatusCode.Created);
+        });
+
+        var created = await client.CreateSalesOrderAsync(new SalesOrderDraft("C20000", 77, new DateOnly(2026, 10, 23), [new SalesOrderDraftLine(0, 3)], "ref abc"));
+
+        Assert.Equal(3001, created.DocNum);
+        Assert.EndsWith("/Orders", handler.Requests.Last().RequestUri!.AbsolutePath);
+        Assert.Contains("\"DocDueDate\":\"2026-10-23\"", body);
+        Assert.Contains("\"DocumentLines\":[{\"BaseType\":23,\"BaseEntry\":77,\"BaseLine\":0,\"Quantity\":3}]", body);
+    }
+
+    private static readonly QuotationDraft Draft = new("C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m, "USD")], "ref abc");
+
+    public static TheoryData<string> AmbiguousAnswers => ["timeout", "dropped", "gateway", "garbage"];
+
+    [Theory, MemberData(nameof(AmbiguousAnswers))]
+    public async Task A_quotation_without_a_clear_answer_is_reported_as_unknown_not_as_failed(string answer)
+    {
+        var (client, _) = Create(r => r.RequestUri!.AbsolutePath.EndsWith("/Login") ? FakeServiceLayerHandler.Json(LoginOk) : answer switch
+        {
+            "timeout" => throw new TaskCanceledException("timeout"),
+            "dropped" => throw new HttpRequestException(HttpRequestError.ResponseEnded),
+            "gateway" => FakeServiceLayerHandler.Json("<html>Bad gateway</html>", HttpStatusCode.BadGateway),
+            _ => FakeServiceLayerHandler.Json("<html>", HttpStatusCode.Created)
+        });
+
+        await Assert.ThrowsAsync<WriteOutcomeUnknownException>(() => client.CreateSalesQuotationAsync(Draft));
+    }
+
+    [Fact]
+    public async Task A_quotation_SAP_rejects_or_never_received_is_a_plain_failure()
+    {
+        var (rejecting, _) = Create(r => r.RequestUri!.AbsolutePath.EndsWith("/Login")
+            ? FakeServiceLayerHandler.Json(LoginOk)
+            : FakeServiceLayerHandler.Json("""{"error":{"code":-10,"message":{"value":"Item is inactive"}}}""", HttpStatusCode.BadRequest));
+        var (unreachable, _) = Create(r => r.RequestUri!.AbsolutePath.EndsWith("/Login")
+            ? FakeServiceLayerHandler.Json(LoginOk)
+            : throw new HttpRequestException(HttpRequestError.ConnectionError));
+
+        Assert.Equal(400, (await Assert.ThrowsAsync<ServiceLayerException>(() => rejecting.CreateSalesQuotationAsync(Draft))).StatusCode);
+        await Assert.ThrowsAsync<HttpRequestException>(() => unreachable.CreateSalesQuotationAsync(Draft));
+    }
+
+    [Theory]
+    [InlineData("""{"error":{"code":-5002,"message":{"lang":"en-us","value":"No permission"}}}""")] // v1
+    [InlineData("""{"error":{"code":"-5002","message":"No permission"}}""")]                         // v2 (OData 4)
+    public async Task Reads_the_error_text_of_both_API_versions_and_leaves_the_query_out(string body)
+    {
+        var (client, _) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : FakeServiceLayerHandler.Json(body, HttpStatusCode.Forbidden));
+
+        var ex = await Assert.ThrowsAsync<ServiceLayerException>(() => client.SearchItemsAsync("printer", 5));
+
+        Assert.Equal("Service Layer GET Items failed with 403 Forbidden: No permission", ex.Message);
+    }
+
+    [Fact]
+    public async Task Timeouts_and_pages_that_are_not_JSON_become_Service_Layer_errors()
+    {
+        var (slow, _) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : throw new TaskCanceledException());
+        var (proxy, _) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : FakeServiceLayerHandler.Json("<html>Sign in</html>"));
+
+        await Assert.ThrowsAsync<ServiceLayerException>(() => slow.SearchItemsAsync("x", 5));
+        await Assert.ThrowsAsync<ServiceLayerException>(() => proxy.SearchItemsAsync("x", 5));
+    }
+
+    [Fact]
+    public async Task Scans_stop_at_an_empty_page_that_links_to_itself()
+    {
+        var (client, handler) = Create(r => r.Method == HttpMethod.Post
+            ? FakeServiceLayerHandler.Json(LoginOk)
+            : FakeServiceLayerHandler.Json("""{"value":[],"odata.nextLink":"Invoices?$skip=100"}"""));
+
+        Assert.Empty(await client.GetAllOpenInvoicesAsync(null));
+        Assert.Equal(2, handler.Requests.Count); // login + one page
+    }
+
+    [Fact]
+    public async Task Late_orders_for_the_brief_are_paged_instead_of_capped()
+    {
+        var (client, handler) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : FakeServiceLayerHandler.Json("""{"value":[]}"""));
+
+        await client.GetAllLateSalesOrdersAsync();
+
+        var query = Uri.UnescapeDataString(handler.Requests.Last().RequestUri!.Query);
+        Assert.Contains("DocDueDate lt '2026-10-08'", query);
+        Assert.DoesNotContain("$top", query);
+    }
+
+    [Fact]
+    public async Task Credit_monitoring_includes_customers_with_open_orders_and_no_balance()
+    {
+        var (client, handler) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : FakeServiceLayerHandler.Json("""{"value":[]}"""));
+
+        await client.GetCustomersWithExposureAsync();
+
+        Assert.Contains("CardType eq 'cCustomer' and (CurrentAccountBalance gt 0 or OpenOrdersBalance gt 0)",
+            Uri.UnescapeDataString(handler.Requests.Last().RequestUri!.Query));
     }
 }

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -19,7 +20,7 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
     // Reading is case-insensitive. Writing keeps .NET's PascalCase, because Service Layer property names
     // (CardCode, DocumentLines, CompanyDB...) are case-sensitive.
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly JsonSerializerOptions WriteJson = new(JsonSerializerDefaults.General);
+    private static readonly JsonSerializerOptions WriteJson = new(JsonSerializerDefaults.General) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     private readonly HttpClient _http;
     private readonly SapB1Options _options;
@@ -129,15 +130,21 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
     public async Task<IReadOnlyList<DocumentSummary>> GetLateSalesOrdersAsync(int top, CancellationToken ct = default)
     {
         var today = Today();
-        var url = ODataQuery.Build("Orders",
-            select: DocumentFields,
-            filter: $"DocumentStatus eq 'bost_Open' and DocDueDate lt {ODataQuery.Literal(today.ToString("yyyy-MM-dd"))}",
-            orderBy: "DocDueDate asc",
-            top: Clamp(top));
-
-        var result = await GetAsync<SlCollection<SlDocument>>(url, ct);
+        var result = await GetAsync<SlCollection<SlDocument>>(LateOrdersUrl(today, Clamp(top)), ct);
         return result!.Value.Select(d => SlMapper.ToDocument(d, today)).ToList();
     }
+
+    public async Task<IReadOnlyList<DocumentSummary>> GetAllLateSalesOrdersAsync(CancellationToken ct = default)
+    {
+        var today = Today();
+        return (await ScanAsync<SlDocument>(LateOrdersUrl(today, top: null), ct)).Select(d => SlMapper.ToDocument(d, today)).ToList();
+    }
+
+    private static string LateOrdersUrl(DateOnly today, int? top) => ODataQuery.Build("Orders",
+        select: DocumentFields,
+        filter: $"DocumentStatus eq 'bost_Open' and DocDueDate lt {ODataQuery.Literal(SlMapper.FormatDate(today))}",
+        orderBy: "DocDueDate asc",
+        top: top);
 
     // Header and lines in one round trip with $crossjoin, so we read only the open lines for this item.
     public async Task<IReadOnlyList<IncomingSupply>> GetIncomingSupplyAsync(string itemCode, CancellationToken ct = default)
@@ -176,11 +183,11 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         return item is null ? null : SlMapper.ToPricing(item);
     }
 
-    public async Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithBalanceAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithExposureAsync(CancellationToken ct = default)
     {
         var url = ODataQuery.Build("BusinessPartners",
             select: PartnerDetailFields,
-            filter: "CardType eq 'cCustomer' and CurrentAccountBalance gt 0",
+            filter: "CardType eq 'cCustomer' and (CurrentAccountBalance gt 0 or OpenOrdersBalance gt 0)",
             orderBy: "CardCode");
 
         return (await ScanAsync<SlBusinessPartner>(url, ct)).Select(SlMapper.ToDetail).ToList();
@@ -188,24 +195,60 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
 
     // ---------------------------------------------------------------- the one write
 
-    public async Task<CreatedDocument> CreateSalesQuotationAsync(QuotationDraft draft, CancellationToken ct = default)
-    {
-        var body = new
+    public Task<CreatedDocument> CreateSalesQuotationAsync(QuotationDraft draft, CancellationToken ct = default) =>
+        CreateDocumentAsync("Quotations", "sales quotation", draft.CardCode, new
         {
             draft.CardCode,
-            DocDueDate = draft.ValidUntil.ToString("yyyy-MM-dd"),
+            DocDueDate = SlMapper.FormatDate(draft.ValidUntil),
             draft.Comments,
-            DocumentLines = draft.Lines.Select(l => new { l.ItemCode, l.Quantity, l.UnitPrice }).ToList()
-        };
+            // Without its currency, SAP would read the price in the customer's default one.
+            DocumentLines = draft.Lines.Select(l => new { l.ItemCode, l.Quantity, l.UnitPrice, Currency = string.IsNullOrEmpty(l.Currency) ? null : l.Currency }).ToList()
+        }, ct);
 
-        var created = await SendAsync<SlCreated>(() => new HttpRequestMessage(HttpMethod.Post, "Quotations")
+    public Task<CreatedDocument> CreateSalesOrderAsync(SalesOrderDraft draft, CancellationToken ct = default) =>
+        CreateDocumentAsync("Orders", "sales order", draft.CardCode, new
         {
-            Content = JsonContent.Create(body, options: WriteJson)
-        }, "POST Quotations", notFoundIsNull: false, ct);
+            draft.CardCode,
+            DocDueDate = SlMapper.FormatDate(draft.DeliveryDate),
+            draft.Comments,
+            // Referring to the quotation lines makes SAP copy item, price and currency from them and close the quotation,
+            // the same as "Copy To > Sales Order" in the B1 client.
+            DocumentLines = draft.Lines.Select(l => new { BaseType = QuotationObjectType, BaseEntry = draft.QuotationDocEntry, BaseLine = l.QuotationLine, l.Quantity }).ToList()
+        }, ct);
 
-        _logger.LogInformation("Created sales quotation {DocNum} for {CardCode}", created!.DocNum, draft.CardCode);
+    /// <summary>SAP's object code for sales quotations, used when a document is based on one.</summary>
+    private const int QuotationObjectType = 23;
+
+    private async Task<CreatedDocument> CreateDocumentAsync(string resource, string kind, string cardCode, object body, CancellationToken ct)
+    {
+        // Log in first, so that a login problem is reported as what it is: nothing was sent yet.
+        await EnsureSessionAsync(ct);
+
+        SlCreated created;
+        try
+        {
+            created = (await SendAsync<SlCreated>(() => new HttpRequestMessage(HttpMethod.Post, resource)
+            {
+                Content = JsonContent.Create(body, options: WriteJson)
+            }, $"POST {resource}", notFoundIsNull: false, ct))!;
+        }
+        catch (Exception ex) when (!IsRefusal(ex))
+        {
+            _logger.LogError(ex, "No usable answer to POST {Resource} for {CardCode}; the {Kind} may exist", resource, cardCode, kind);
+            throw new WriteOutcomeUnknownException($"SAP Business One did not confirm whether the {kind} was created.", ex);
+        }
+
+        _logger.LogInformation("Created {Kind} {DocNum} for {CardCode}", kind, created.DocNum, cardCode);
         return new CreatedDocument(created.DocEntry, created.DocNum);
     }
+
+    /// <summary>True when the failure proves SAP did not create the document: it said no, or was never reached.</summary>
+    private static bool IsRefusal(Exception ex) => ex switch
+    {
+        ServiceLayerException { StatusCode: >= 400 and < 500 } => true,
+        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError } => true,
+        _ => false
+    };
 
     private DateOnly Today() => DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
 
@@ -247,7 +290,7 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
             // Without this, Service Layer pages at 20 rows regardless of $top.
             request.Headers.TryAddWithoutValidation("Prefer", $"odata.maxpagesize={pageSize ?? _options.MaxRows}");
             return request;
-        }, "GET " + relativeUrl, notFoundIsNull, ct);
+        }, "GET " + relativeUrl.Split('?')[0], notFoundIsNull, ct); // the query is noise in an error message
 
     /// <summary>Follows nextLink pages until the collection ends or MaxScanRows is reached.</summary>
     private async Task<List<T>> ScanAsync<T>(string relativeUrl, CancellationToken ct)
@@ -258,7 +301,8 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         {
             var page = await GetAsync<SlCollection<T>>(next, ct, pageSize: ScanPageSize);
             rows.AddRange(page!.Value);
-            next = page.NextLink;
+            // An empty page ends the scan even if it links to another one, or a faulty server could keep us here forever.
+            next = page.Value.Count == 0 ? null : page.NextLink;
         }
 
         if (next is not null)
@@ -272,7 +316,7 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
     {
         var version = await EnsureSessionAsync(ct);
 
-        using (var first = await _http.SendAsync(createRequest(), ct))
+        using (var first = await SendOnceAsync(createRequest(), ct))
         {
             if (first.StatusCode != HttpStatusCode.Unauthorized)
                 return await ReadAsync<T>(first, operation, notFoundIsNull, ct);
@@ -281,9 +325,25 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         _logger.LogInformation("Service Layer session expired, logging in again");
         await RenewSessionAsync(version, ct);
 
-        using var retry = await _http.SendAsync(createRequest(), ct);
+        using var retry = await SendOnceAsync(createRequest(), ct);
         return await ReadAsync<T>(retry, operation, notFoundIsNull, ct);
     }
+
+    // HttpClient reports its own timeout as a cancellation, which callers would mistake for the user leaving.
+    private async Task<HttpResponseMessage> SendOnceAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        try
+        {
+            return await _http.SendAsync(request, ct);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new ServiceLayerException("Service Layer did not answer in time.", inner: ex);
+        }
+    }
+
+    // Not JSON, or in an encoding we cannot read: typically a proxy or login page instead of Service Layer.
+    private static bool IsUnreadable(Exception ex) => ex is JsonException or NotSupportedException or InvalidOperationException;
 
     private static async Task<T?> ReadAsync<T>(HttpResponseMessage response, string operation, bool notFoundIsNull, CancellationToken ct) where T : class
     {
@@ -293,8 +353,15 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         if (!response.IsSuccessStatusCode)
             throw await ToExceptionAsync(response, operation, ct);
 
-        return await response.Content.ReadFromJsonAsync<T>(Json, ct)
-               ?? throw new ServiceLayerException($"Empty response from Service Layer for {operation}");
+        try
+        {
+            return await response.Content.ReadFromJsonAsync<T>(Json, ct)
+                   ?? throw new ServiceLayerException($"Empty response from Service Layer for {operation}");
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            throw new ServiceLayerException($"The response to {operation} is not valid Service Layer JSON.", inner: ex);
+        }
     }
 
     private async Task<int> EnsureSessionAsync(CancellationToken ct)
@@ -315,7 +382,8 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
             if (_sessionVersion != expiredVersion) return;
 
             var body = new { _options.CompanyDB, _options.UserName, _options.Password };
-            using var response = await _http.PostAsJsonAsync("Login", body, WriteJson, ct);
+            using var response = await SendOnceAsync(
+                new HttpRequestMessage(HttpMethod.Post, "Login") { Content = JsonContent.Create(body, options: WriteJson) }, ct);
             if (!response.IsSuccessStatusCode)
                 throw await ToExceptionAsync(response, "Login", ct);
 
@@ -334,9 +402,9 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         try
         {
             var error = await response.Content.ReadFromJsonAsync<SlError>(Json, ct);
-            detail = error?.Error?.Message?.Value;
+            detail = error?.Error?.Text;
         }
-        catch (JsonException)
+        catch (Exception ex) when (IsUnreadable(ex))
         {
             // Not a Service Layer error body (proxy page, empty body...). Fall back to the status code.
         }

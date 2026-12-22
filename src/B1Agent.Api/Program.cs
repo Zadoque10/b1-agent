@@ -24,19 +24,24 @@ var limits = builder.Configuration.GetSection("RateLimits");
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    o.AddPolicy("chat", ctx => RateLimitPartition.GetFixedWindowLimiter(ClientAddress.Of(ctx), _ => new FixedWindowRateLimiterOptions
+    o.AddPolicy("chat", ctx => RateLimitPartition.GetFixedWindowLimiter(ClientAddress.PartitionOf(ctx.Connection.RemoteIpAddress), _ => new FixedWindowRateLimiterOptions
     {
         PermitLimit = limits.GetValue("ChatPerMinute", 15), Window = TimeSpan.FromMinutes(1)
     }));
-    o.AddPolicy("connect", ctx => RateLimitPartition.GetFixedWindowLimiter(ClientAddress.Of(ctx), _ => new FixedWindowRateLimiterOptions
+    o.AddPolicy("connect", ctx => RateLimitPartition.GetFixedWindowLimiter(ClientAddress.PartitionOf(ctx.Connection.RemoteIpAddress), _ => new FixedWindowRateLimiterOptions
     {
         PermitLimit = limits.GetValue("ConnectPerMinute", 5), Window = TimeSpan.FromMinutes(1)
     }));
 });
 
+// A conversation is a few kilobytes. Kestrel's default would accept 30 MB from anyone.
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 1024 * 1024);
+
 var app = builder.Build();
 
 app.UseExceptionHandler();
+app.UseForwardedHeaders(ClientAddress.TunnelHeaders);
+app.Use(SecurityHeaders.Middleware);
 app.Use(CookieSessionKey.Middleware);
 app.UseRateLimiter();
 app.UseDefaultFiles();
@@ -56,30 +61,11 @@ api.MapGet("/health", (SapDataSource source, LlmOptions llm) => Results.Ok(new
 api.MapGet("/tools", (B1Tools tools) =>
     tools.AsAITools().Select(t => new { t.Name, t.Description }));
 
-api.MapPost("/chat", async (ChatRequest request, IServiceProvider services, CancellationToken ct) =>
-{
-    if (request.Messages is not { Count: > 0 } || !string.Equals(request.Messages[^1].Role, "user", StringComparison.OrdinalIgnoreCase))
-        return Results.Problem("Send at least one message, and the last one must have role 'user'.", statusCode: 400);
-
-    // The agent needs an IChatClient, which is only registered once an LLM is configured.
-    if (services.GetService<IChatClient>() is null)
-        return Results.Problem(
-            "No LLM configured. Set Llm:ApiKey (OpenAI) or Llm:Endpoint (e.g. Ollama at http://localhost:11434/v1). See README.",
-            statusCode: 503);
-
-    try
-    {
-        var agent = services.GetRequiredService<B1ChatAgent>();
-        return Results.Ok(await agent.AskAsync(request.Messages, ct));
-    }
-    catch (ArgumentException ex)
-    {
-        return Results.Problem(ex.Message, statusCode: 400);
-    }
-}).RequireRateLimiting("chat");
+api.MapChat();
 
 // Deterministic overview: no LLM involved, so it works even before a model is configured.
-api.MapGet("/brief", (B1Insights insights, CancellationToken ct) => insights.GetDailyBriefAsync(ct));
+api.MapGet("/brief", (B1Insights insights, CancellationToken ct) =>
+    SapResults.From(async () => Results.Ok(await insights.GetDailyBriefAsync(ct))));
 
 // ---- The session's data source: demo data by default, or the visitor's own Service Layer.
 var connection = api.MapGroup("/connection");
@@ -112,43 +98,25 @@ var actions = api.MapGroup("/actions");
 actions.MapGet("/{id}", (string id, QuotationService quotations) =>
     quotations.Get(id) is { } state ? Results.Ok(state) : Results.NotFound());
 
-actions.MapPost("/{id}/confirm", async (string id, QuotationService quotations, CancellationToken ct) =>
+actions.MapPost("/{id}/confirm", (string id, QuotationService quotations, CancellationToken ct) => SapResults.From(async () =>
 {
-    try
-    {
-        var created = await quotations.ConfirmAsync(id, ct);
-        return Results.Ok(new { status = "Confirmed", created.DocEntry, created.DocNum });
-    }
-    catch (ActionException ex)
-    {
-        return Results.Problem(ex.Message, statusCode: 409);
-    }
-    catch (ServiceLayerException ex)
-    {
-        return Results.Problem(ex.Message, statusCode: 502);
-    }
-});
+    var created = await quotations.ConfirmAsync(id, ct);
+    return Results.Ok(new { status = "Confirmed", created.DocEntry, created.DocNum });
+}));
 
 actions.MapPost("/{id}/cancel", (string id, QuotationService quotations) =>
-{
-    try
-    {
-        return Results.Ok(quotations.Cancel(id));
-    }
-    catch (ActionException ex)
-    {
-        return Results.Problem(ex.Message, statusCode: 409);
-    }
-});
+    SapResults.From(() => Task.FromResult(Results.Ok(quotations.Cancel(id)))));
+
+// The next step after a created quotation. It only prepares the order: creating it is another confirmation.
+actions.MapPost("/{id}/order", (string id, QuotationService quotations, CancellationToken ct) =>
+    SapResults.From(async () => Results.Ok(await quotations.PrepareOrderAsync(id, ct))));
 
 app.Run();
 
-public sealed record ChatRequest(List<ChatTurn> Messages);
-
-public sealed record DataSourceView(string Kind, string Label, bool WritesAllowed, string? Host, string? CompanyDB, bool ConnectionsEnabled)
+public sealed record DataSourceView(string Kind, string Label, bool WritesAllowed, string? Host, string? CompanyDB, bool ConnectionsEnabled, bool Closed = false)
 {
     public static DataSourceView Of(SapDataSource s, bool enabled) =>
-        new(s.Kind, s.Label, s.WritesAllowed, s.Connection?.Host, s.Connection?.CompanyDB, enabled);
+        new(s.Kind, s.Label, s.WritesAllowed, s.Connection?.Host, s.Connection?.CompanyDB, enabled, s.IsClosed);
 }
 
 // Exposed for WebApplicationFactory in integration tests.

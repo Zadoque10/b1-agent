@@ -4,21 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>B1 Agent · SAP Business One assistant</title>
-<meta name="description" content="Ask SAP Business One questions in plain language. Read-only LLM agent over the Service Layer.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;1,400;1,500&family=Inter:wght@400;500;600&family=Manrope:wght@300;400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="app.css">
+<meta name="description" content="A chat assistant for SAP Business One. It reads the Service Layer to answer in plain language, and writes nothing until a person confirms.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="B1 Agent · SAP Business One assistant">
+<meta property="og:description" content="A chat assistant for SAP Business One. It reads the Service Layer to answer in plain language, and writes nothing until a person confirms.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css?v=3">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a0a0a'/%3E%3Cpath d='M16 5 L24 16 L16 27 L8 16 Z' fill='none' stroke='%23e2c58a' stroke-width='1.6'/%3E%3Ccircle cx='16' cy='16' r='2.4' fill='%23e2c58a'/%3E%3C/svg%3E">
 </head>
 <body>
+<a class="skip" href="#assistant">Skip to the assistant</a>
 
 <header class="nav" id="top">
-  <div class="sap-strip" aria-hidden="true">
+  <div class="sap-strip">
     <div class="sap-strip-inner">
-      <span class="sap-brand"><strong>SAP Business One®</strong> 10.0 FP 2502</span>
-      <span class="sap-ctx">Service Layer v1 · <em>OEC Computers (US)</em> · <code id="stripCompany">SBODEMOUS</code></span>
-      <span class="sap-session"><i></i><span id="stripSessionText">SESSION ACTIVE</span></span>
+      <span class="sap-brand"><strong>SAP Business One</strong></span>
+      <span class="sap-ctx" id="stripSource">OEC Computers, a sample company</span>
+      <span class="sap-session" id="stripPill"><i></i><span id="stripState">Demo data</span></span>
     </div>
   </div>
   <div class="nav-progress" id="progress"></div>
@@ -37,55 +40,33 @@
       <a href="#assistant">Assistant</a>
       <a href="#trace">Trace</a>
       <a href="#principles">Principles</a>
+      <a href="https://github.com/Zadoque10/b1-agent">Source</a>
     </nav>
     <span class="status-pill" id="statusPill"><span class="dot"></span><span id="statusText">Connecting…</span></span>
   </div>
 </header>
 
-<!-- Gallery: featured question carousel + prompt strip -->
-<section class="gallery dark" aria-label="Featured questions">
+<main>
+<!-- What this is, then example questions one click away -->
+<section class="gallery dark" aria-labelledby="pageTitle">
   <div class="gallery-stage">
     <div class="glow"></div>
     <div class="watermark" aria-hidden="true">B1</div>
     <button class="arrow left" id="prev" aria-label="Previous question">&larr;</button>
-    <div class="featured">
-      <p class="eyebrow gold" id="featuredTag">FINANCE</p>
-      <p class="featured-q" id="featuredQ">Which customers have overdue invoices?</p>
-      <button class="btn-gold" id="featuredAsk">Ask this <span aria-hidden="true">&rarr;</span></button>
+    <div class="hero-intro">
+      <h1 id="pageTitle">An AI assistant for SAP Business One</h1>
+      <p>Companies run sales, stock and accounting on SAP Business One. Ask a question in plain English and the assistant looks up the answer. <strong>Nothing is changed in SAP until a person confirms it.</strong></p>
     </div>
+    <div class="featured" aria-live="polite">
+      <p class="eyebrow gold" id="featuredTag">COLLECTIONS</p>
+      <p class="featured-q" id="featuredQ">Who should I call first today about overdue invoices?</p>
+      <button class="btn-gold" id="featuredAsk">See the answer <span aria-hidden="true">&rarr;</span></button>
+    </div>
+    <p class="hero-note">Sample company data. No sign-up.</p>
     <button class="arrow right" id="next" aria-label="Next question">&rarr;</button>
-    <span class="counter" id="counter">01 / 06</span>
+    <span class="counter" id="counter">01 / 07</span>
   </div>
-  <div class="strip" id="strip" role="list"></div>
-</section>
-
-<!-- Title block -->
-<section class="cream intro">
-  <div class="container">
-    <div class="ref-wrap"><span class="ref" id="refPill">OEC COMPUTERS · SBODEMOUS</span></div>
-    <div class="intro-grid">
-      <div>
-        <p class="eyebrow bronze">SAP BUSINESS ONE · AI AGENT</p>
-        <h1 class="reveal-title" id="title">Ask your ERP <em>anything</em>.</h1>
-        <p class="muted small">Service Layer · read-only · .NET 10 · Microsoft.Extensions.AI</p>
-      </div>
-      <div class="price">
-        <p class="eyebrow bronze">LANGUAGE MODEL</p>
-        <p class="price-value" id="modelName">—</p>
-        <div class="chips" id="modeChips">
-          <span class="chip" data-mode="Demo">DEMO · SBODEMOUS</span>
-          <span class="chip" data-mode="ServiceLayer">SERVICE LAYER</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="stats">
-      <div><p class="eyebrow bronze">TOOLS FOR THE AGENT</p><p class="stat" data-count="14">0</p></div>
-      <div><p class="eyebrow bronze">MAX ROWS PER CALL</p><p class="stat" data-count="20">0</p></div>
-      <div><p class="eyebrow bronze">AVG SERVICE LAYER LATENCY</p><p class="stat"><span data-count="148">0</span><small>ms</small></p></div>
-      <div><p class="eyebrow bronze">WRITES WITHOUT YOUR CLICK</p><p class="stat" data-count="0">0</p></div>
-    </div>
-  </div>
+  <ul class="strip" id="strip" aria-label="Example questions"></ul>
 </section>
 
 <!-- Daily brief: deterministic, works without an LLM -->
@@ -95,9 +76,15 @@
       <div>
         <p class="eyebrow bronze line">DAILY BRIEF · <span id="briefCompany">OEC COMPUTERS</span></p>
         <h2 class="section-title">Today, <em>at a glance</em>.</h2>
-        <p class="muted">Calculated straight from SAP Business One. No language model involved.</p>
+        <p class="muted">What needs attention this morning, calculated from the company's records without AI.</p>
       </div>
       <p class="brief-date" id="briefDate">—</p>
+    </div>
+
+    <div class="conn-closed" id="connClosed" role="status" hidden>
+      <p><strong>Your SAP connection was closed after a while without use.</strong> Connect again to keep using your company, or go back to the sample data.</p>
+      <button class="btn-line" id="closedReconnect" type="button">Connect again</button>
+      <button class="btn-line" id="closedDemo" type="button">Use the sample data</button>
     </div>
 
     <div class="aging card light">
@@ -105,9 +92,10 @@
         <div>
           <p class="eyebrow bronze">RECEIVABLES OVERDUE</p>
           <p class="aging-total" id="agingOverdue">—</p>
-          <p class="muted small" id="agingSub">&nbsp;</p>
+          <p class="muted small" id="agingSub">Loading…</p>
+          <button class="btn-line" id="briefRetry" type="button" hidden>Try again</button>
         </div>
-        <button class="ask-link" type="button" data-ask="Show me the A/R aging and who I should call first today.">Who to call first <span aria-hidden="true">&rarr;</span></button>
+        <button class="ask-link" type="button" data-brief="overdue" data-ask="Show me the A/R aging and who I should call first today.">Who to call first <span aria-hidden="true">&rarr;</span></button>
       </div>
       <div class="aging-bar" id="agingBar" role="img" aria-label="Receivables by age"></div>
       <ul class="aging-legend" id="agingLegend"></ul>
@@ -118,19 +106,19 @@
         <p class="eyebrow bronze">LATE SALES ORDERS</p>
         <p class="b-number" id="lateCount">—</p>
         <ul class="b-list" id="lateList"></ul>
-        <button class="ask-link" type="button" data-ask="Which sales orders are late, and can we ship them now?">Can we ship them? <span aria-hidden="true">&rarr;</span></button>
+        <button class="ask-link" type="button" data-brief="late" data-ask="Which sales orders are late, and can we ship them now?">Can we ship them? <span aria-hidden="true">&rarr;</span></button>
       </article>
       <article class="b-card">
         <p class="eyebrow bronze">BELOW MINIMUM STOCK</p>
         <p class="b-number" id="reorderCount">—</p>
         <ul class="b-list" id="reorderList"></ul>
-        <button class="ask-link" type="button" data-ask="What should I reorder this week, and how much?">What to reorder <span aria-hidden="true">&rarr;</span></button>
+        <button class="ask-link" type="button" data-brief="reorder" data-ask="What should I reorder this week, and how much?">What to reorder <span aria-hidden="true">&rarr;</span></button>
       </article>
       <article class="b-card dark-card">
         <p class="eyebrow gold">OVER CREDIT LIMIT</p>
         <p class="b-number" id="creditCount">—</p>
         <ul class="b-list" id="creditList"></ul>
-        <button class="ask-link gold" type="button" data-ask="Which customers are over their credit limit, and what do they owe?">See the exposure <span aria-hidden="true">&rarr;</span></button>
+        <button class="ask-link gold" type="button" data-brief="credit" data-ask="Which customers are over their credit limit, and what do they owe?">See the exposure <span aria-hidden="true">&rarr;</span></button>
       </article>
     </div>
   </div>
@@ -142,17 +130,17 @@
     <div class="conversation">
       <p class="eyebrow bronze line">ASSISTANT</p>
       <h2 class="section-title">The <em>conversation</em>.</h2>
-      <p class="lede">Collections, credit checks, stock and delivery dates, reorders, prices and quotations. Every number comes from SAP Business One, never from the model's imagination.</p>
+      <p class="lede">Ask about late payments, credit, stock, delivery dates, prices and quotations. The numbers come from the company's SAP data, not from the AI model's memory.</p>
 
-      <div class="thread" id="thread" aria-live="polite">
+      <div class="thread" id="thread" role="log" aria-label="Conversation">
         <div class="empty" id="empty">
-          <p class="serif-note">Start with a question, or pick one from the gallery above.</p>
+          <p class="serif-note">Type a question below, or try one of these.</p>
         </div>
       </div>
 
       <form class="composer" id="form">
         <label class="sr-only" for="input">Your question</label>
-        <textarea id="input" rows="1" placeholder="e.g. Is Microchips over its credit limit?"></textarea>
+        <textarea id="input" rows="1" placeholder="Type your question"></textarea>
         <button class="btn-bronze" id="send" type="submit">Ask</button>
       </form>
       <p class="hint">Enter to send · Shift + Enter for a new line</p>
@@ -166,7 +154,7 @@
         </svg>
         <span>B1 Agent</span>
       </div>
-      <p class="eyebrow dim">READ-ONLY · SERVICE LAYER</p>
+      <p class="eyebrow dim">WRITES NEED YOUR CLICK</p>
 
       <div class="console-box">
         <div class="row"><span>SAP</span><strong id="sapMode">—</strong></div>
@@ -175,19 +163,19 @@
         <div class="row"><span>LLM</span><strong id="llmState">—</strong></div>
       </div>
 
-      <!-- Live Service Layer traffic monitor. Fills while a question is being answered. -->
-      <section class="monitor" aria-label="Service Layer monitor">
+      <!-- The Service Layer requests behind the last answer, rebuilt from the tool calls the API returns. -->
+      <section class="monitor" aria-label="Service Layer requests">
         <div class="monitor-head">
-          <span class="mon-dot" id="monDot" aria-hidden="true"></span>
-          <span class="mon-title">SERVICE LAYER MONITOR</span>
+          <span class="mon-dot" aria-hidden="true"></span>
+          <span class="mon-title">SERVICE LAYER REQUESTS</span>
           <span class="mon-count" id="monCount">idle</span>
         </div>
-        <div class="monitor-body" id="monBody">
-          <p class="mon-empty">Awaiting request. Service Layer traffic appears here while the agent answers.</p>
+        <div class="monitor-body" id="monBody" tabindex="0" role="group" aria-label="Requests behind the last answer">
+          <p class="mon-empty">After each answer, the tools the model called and their Service Layer requests are listed here.</p>
         </div>
         <div class="monitor-foot">
-          <span>SESSION: <code id="monSession">B1SESSION/ROUTEID</code></span>
-          <span class="mon-latency">AVG <strong id="monAvgLatency">148</strong>ms</span>
+          <span id="monNote">Demo data answers these. They are the requests each tool sends to a real Service Layer.</span>
+          <strong id="monTime"></strong>
         </div>
       </section>
 
@@ -196,15 +184,14 @@
       <button class="btn-green" id="surprise" type="button">Ask a sample question</button>
       <button class="btn-outline" id="reset" type="button">New conversation</button>
 
-      <div class="console-tools">
-        <p class="console-sub">Tools <em>available</em></p>
+      <details class="console-tools" id="toolsBox" open>
+        <summary class="console-sub">Tools <em>available</em></summary>
         <ul id="toolList"></ul>
-      </div>
+      </details>
 
       <div class="setup" id="setup" hidden>
         <p class="eyebrow gold">CHAT OFFLINE</p>
-        <p>The language model is not configured on this server yet. The daily brief, the data source connection and the rest of the page work without it.</p>
-        <code>Llm:ApiKey · or Llm:Endpoint for Ollama</code>
+        <p>No language model is connected on this server. The daily brief still works, and so do the example questions: they are answered from it.</p>
       </div>
     </aside>
   </div>
@@ -221,7 +208,7 @@
       <div class="card light">
         <ol class="timeline" id="timeline">
           <li><span class="t-label">QUESTION</span><span class="t-body">Your question arrives with the conversation so far.</span></li>
-          <li><span class="t-label">MODEL</span><span class="t-body">The model reads fourteen tool descriptions and decides what it needs.</span></li>
+          <li><span class="t-label">MODEL</span><span class="t-body">The model reads the tool descriptions and decides what it needs.</span></li>
           <li><span class="t-label">TOOL CALL</span><span class="t-body">The API runs the tool: a parameterised, row-capped Service Layer query.</span></li>
           <li><span class="t-label">ANSWER</span><span class="t-body">The result goes back to the model, which answers from the data only.</span></li>
         </ol>
@@ -233,10 +220,38 @@
         <p class="mint-note" id="callNote">Ask something to see the trace.</p>
         <div class="mini-grid">
           <div><span>Data source</span><strong id="traceSource">—</strong></div>
-          <div><span>Write access</span><strong>None</strong></div>
+          <div><span>Writes to SAP</span><strong id="traceWrites">After you confirm</strong></div>
         </div>
         <a class="btn-mint" href="#assistant">Ask another question</a>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- Technical facts, for readers who want them -->
+<section class="cream intro">
+  <div class="container">
+    <div class="intro-grid">
+      <div>
+        <p class="eyebrow bronze">UNDER THE HOOD</p>
+        <h2 class="section-title" id="title">What it <em>runs on</em>.</h2>
+        <p class="muted small">.NET 10 · ASP.NET Core · Microsoft.Extensions.AI · SAP Service Layer (REST/OData) · <a href="https://github.com/Zadoque10/b1-agent">Source code</a></p>
+      </div>
+      <div class="price">
+        <p class="eyebrow bronze">LANGUAGE MODEL</p>
+        <p class="price-value" id="modelName">—</p>
+        <div class="chips" id="modeChips">
+          <span class="chip" data-mode="Demo">DEMO · SBODEMOUS</span>
+          <span class="chip" data-mode="ServiceLayer">SERVICE LAYER</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div><p class="eyebrow bronze">TOOLS FOR THE AGENT</p><p class="stat" id="toolCount">15</p></div>
+      <div><p class="eyebrow bronze">MAX ROWS PER CALL</p><p class="stat">20</p></div>
+      <div><p class="eyebrow bronze">A PROPOSAL EXPIRES AFTER</p><p class="stat">30 <small>min</small></p></div>
+      <div><p class="eyebrow bronze">WRITES WITHOUT YOUR CLICK</p><p class="stat">0</p></div>
     </div>
   </div>
 </section>
@@ -247,7 +262,7 @@
     <p class="eyebrow gold line">ARCHITECTURE | DESIGN PRINCIPLES</p>
     <h2 class="section-title light">Built to be <em>trusted</em>.</h2>
     <div class="p-grid">
-      <article><span class="p-num">01</span><h3>Nothing is written without you</h3><p>The agent can only prepare a quotation. It reaches SAP when a person clicks Confirm, through an endpoint no tool can call.</p></article>
+      <article><span class="p-num">01</span><h3>Nothing is written without you</h3><p>The agent can only prepare a quotation, and the order that follows needs its own confirmation. Each reaches SAP when a person clicks Confirm, through an endpoint no tool can call.</p></article>
       <article><span class="p-num">02</span><h3>The model never writes queries</h3><p>Tools take plain values. The client builds the OData and escapes every one of them.</p></article>
       <article><span class="p-num">03</span><h3>Code does the maths</h3><p>Aging, credit, ATP and reorder rules are tested C#. The model receives finished numbers and never does arithmetic.</p></article>
       <article><span class="p-num">04</span><h3>Vendor-neutral core</h3><p>One <code>IChatClient</code> abstraction. OpenAI, Azure or a local model is a setting.</p></article>
@@ -255,29 +270,30 @@
   </div>
 </section>
 
+</main>
+
 <footer class="footer">
   <div class="container foot">
     <span class="brand-name">B1&nbsp;AGENT</span>
-    <span class="dim">Built by Paulo Zadoque · <a href="https://www.linkedin.com/in/paulo-zadoque">LinkedIn</a></span>
+    <span class="dim">Built by Paulo Zadoque · <a href="https://www.linkedin.com/in/paulo-zadoque">LinkedIn</a> · <a href="https://github.com/Zadoque10/b1-agent">Source code on GitHub</a></span>
   </div>
 </footer>
 
 <!-- Connect drawer -->
-<div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
-<aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="drawerTitle" role="dialog">
+<dialog class="drawer" id="drawer" aria-labelledby="drawerTitle">
   <button class="drawer-close" id="closeConnect" type="button" aria-label="Close">&times;</button>
   <p class="eyebrow gold">DATA SOURCE</p>
-  <h3 class="drawer-title" id="drawerTitle">Your <em>Service Layer</em>.</h3>
+  <h2 class="drawer-title" id="drawerTitle">Your <em>Service Layer</em>.</h2>
   <p class="drawer-lede">Point the agent at a real SAP Business One company. Everything on this page, the brief included, then reads from it.</p>
 
-  <div class="connected" id="connectedBox" hidden>
+  <div class="connected" id="connectedBox" role="status" hidden>
     <p class="eyebrow mint">CONNECTED</p>
     <p class="connected-label" id="connectedLabel">—</p>
     <p class="connected-sub" id="connectedSub">—</p>
     <button class="btn-outline" id="disconnect" type="button">Disconnect and go back to demo data</button>
   </div>
 
-  <form id="connectForm" autocomplete="off">
+  <form id="connectForm" autocomplete="off" aria-describedby="connectError">
     <label>Service Layer address
       <input name="baseUrl" required placeholder="https://b1.company.com:50000/b1s/v1" inputmode="url" spellcheck="false">
     </label>
@@ -293,7 +309,7 @@
       </label>
     </div>
     <label class="check"><input type="checkbox" name="allowUntrustedCertificate"><span>Accept self-signed certificate <small>(test servers)</small></span></label>
-    <label class="check"><input type="checkbox" name="allowWrites"><span>Allow creating sales quotations <small>(writes to this company, only after you click Confirm)</small></span></label>
+    <label class="check"><input type="checkbox" name="allowWrites"><span>Allow creating sales quotations and orders <small>(writes to this company, only after you click Confirm)</small></span></label>
     <p class="form-error" id="connectError" role="alert" hidden></p>
     <button class="btn-green" id="connectSubmit" type="submit">Test and connect</button>
   </form>
@@ -303,8 +319,8 @@
     <li>Read-only unless you tick the option above. Use a test company and a B1 user with limited authorizations.</li>
     <li>The address must be reachable from the internet over HTTPS. Private and VPN addresses are refused.</li>
   </ul>
-</aside>
+</dialog>
 
-<script src="app.js"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

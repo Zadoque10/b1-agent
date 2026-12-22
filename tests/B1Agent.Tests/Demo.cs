@@ -39,8 +39,8 @@ internal sealed class Demo
     public static DateOnly Today => DateOnly.FromDateTime(Now.DateTime);
 
     /// <summary>The same company and store, seen from another browser session or another data source.</summary>
-    public QuotationService As(string? session, string? sourceId = null, bool writesAllowed = true) =>
-        new(Source with { Id = sourceId ?? Source.Id, WritesAllowed = writesAllowed }, Insights, Store, new FixedSession(session), Options.Create(Policy), Time);
+    public QuotationService As(string? session, string? sourceId = null, bool writesAllowed = true, ISapB1Writer? writer = null) =>
+        new(Source with { Id = sourceId ?? Source.Id, WritesAllowed = writesAllowed, Writer = writer ?? Source.Writer }, Insights, Store, new FixedSession(session), Options.Create(Policy), Time);
 }
 
 internal sealed class FixedSession(string? key) : ISapSessionKey

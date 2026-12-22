@@ -39,10 +39,12 @@ pm2 delete b1agent >/dev/null 2>&1 || true
 pm2 start "$APP/ecosystem.config.js"
 pm2 save >/dev/null
 
+HEALTH=""
 for i in $(seq 1 30); do
-  curl -fsS "http://127.0.0.1:$PORT/api/health" > /tmp/b1agent-health.json 2>/dev/null && break
+  HEALTH="$(curl -fsS "http://127.0.0.1:$PORT/api/health" 2>/dev/null)" && break
   sleep 1
 done
-echo "local health: $(cat /tmp/b1agent-health.json 2>/dev/null || echo NOT RESPONDING)"
+echo "local health: ${HEALTH:-NOT RESPONDING}"
 pm2 jlist | python3 -c "import json,sys;[print(p['name'],p['pm2_env']['status'],'restarts',p['pm2_env']['restart_time']) for p in json.load(sys.stdin) if p['name']=='b1agent']"
+[ -n "$HEALTH" ] || { echo "== FAILED: see 'pm2 logs b1agent'. Earlier releases are in $APP/releases"; exit 1; }
 echo "== done"

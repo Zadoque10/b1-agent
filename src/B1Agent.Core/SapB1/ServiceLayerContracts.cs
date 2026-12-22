@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace B1Agent.Core.SapB1;
@@ -110,14 +111,17 @@ internal sealed class SlErrorBody
     [JsonPropertyName("code")]
     public object? Code { get; set; }
 
+    // v1 (OData 3) sends { "lang": "en-us", "value": "..." }; OData 4, used by v2, defines a plain string.
     [JsonPropertyName("message")]
-    public SlErrorMessage? Message { get; set; }
-}
+    public JsonElement Message { get; set; }
 
-internal sealed class SlErrorMessage
-{
-    [JsonPropertyName("value")]
-    public string? Value { get; set; }
+    [JsonIgnore]
+    public string? Text => Message.ValueKind switch
+    {
+        JsonValueKind.String => Message.GetString(),
+        JsonValueKind.Object when Message.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String => v.GetString(),
+        _ => null
+    };
 }
 
 internal static class SlMapper

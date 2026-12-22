@@ -56,9 +56,9 @@ api.MapGet("/health", (SapDataSource source, LlmOptions llm) => Results.Ok(new
 api.MapGet("/tools", (B1Tools tools) =>
     tools.AsAITools().Select(t => new { t.Name, t.Description }));
 
-api.MapPost("/chat", async (ChatRequest request, IServiceProvider services, CancellationToken ct) =>
+api.MapPost("/chat", async (ChatRequest request, IServiceProvider services, ILogger<Program> logger, CancellationToken ct) =>
 {
-    if (request.Messages is not { Count: > 0 } || !string.Equals(request.Messages[^1].Role, "user", StringComparison.OrdinalIgnoreCase))
+    if (request.Messages is not { Count: > 0 } || request.Messages.Any(m => m is not { Role: not null, Content: not null }) || !string.Equals(request.Messages[^1].Role, "user", StringComparison.OrdinalIgnoreCase))
         return Results.Problem("Send at least one message, and the last one must have role 'user'.", statusCode: 400);
 
     // The agent needs an IChatClient, which is only registered once an LLM is configured.
@@ -76,10 +76,16 @@ api.MapPost("/chat", async (ChatRequest request, IServiceProvider services, Canc
     {
         return Results.Problem(ex.Message, statusCode: 400);
     }
+    catch (Exception ex) when (LlmSetup.IsProviderFailure(ex, ct))
+    {
+        logger.LogError(ex, "The language model call failed");
+        return Results.Problem("The language model is not available right now. Try again in a moment.", statusCode: 502);
+    }
 }).RequireRateLimiting("chat");
 
 // Deterministic overview: no LLM involved, so it works even before a model is configured.
-api.MapGet("/brief", (B1Insights insights, CancellationToken ct) => insights.GetDailyBriefAsync(ct));
+api.MapGet("/brief", (B1Insights insights, CancellationToken ct) =>
+    SapResults.From(async () => Results.Ok(await insights.GetDailyBriefAsync(ct))));
 
 // ---- The session's data source: demo data by default, or the visitor's own Service Layer.
 var connection = api.MapGroup("/connection");
@@ -112,34 +118,14 @@ var actions = api.MapGroup("/actions");
 actions.MapGet("/{id}", (string id, QuotationService quotations) =>
     quotations.Get(id) is { } state ? Results.Ok(state) : Results.NotFound());
 
-actions.MapPost("/{id}/confirm", async (string id, QuotationService quotations, CancellationToken ct) =>
+actions.MapPost("/{id}/confirm", (string id, QuotationService quotations, CancellationToken ct) => SapResults.From(async () =>
 {
-    try
-    {
-        var created = await quotations.ConfirmAsync(id, ct);
-        return Results.Ok(new { status = "Confirmed", created.DocEntry, created.DocNum });
-    }
-    catch (ActionException ex)
-    {
-        return Results.Problem(ex.Message, statusCode: 409);
-    }
-    catch (ServiceLayerException ex)
-    {
-        return Results.Problem(ex.Message, statusCode: 502);
-    }
-});
+    var created = await quotations.ConfirmAsync(id, ct);
+    return Results.Ok(new { status = "Confirmed", created.DocEntry, created.DocNum });
+}));
 
 actions.MapPost("/{id}/cancel", (string id, QuotationService quotations) =>
-{
-    try
-    {
-        return Results.Ok(quotations.Cancel(id));
-    }
-    catch (ActionException ex)
-    {
-        return Results.Problem(ex.Message, statusCode: 409);
-    }
-});
+    SapResults.From(() => Task.FromResult(Results.Ok(quotations.Cancel(id)))));
 
 app.Run();
 

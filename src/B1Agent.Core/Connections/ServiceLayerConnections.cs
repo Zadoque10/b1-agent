@@ -165,7 +165,12 @@ public sealed class ServiceLayerConnections(
         if (settings.AllowUntrustedCertificate)
             handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
 
-        return new HttpClient(handler) { BaseAddress = new Uri(settings.BaseUrl!), Timeout = TimeSpan.FromSeconds(30) };
+        return new HttpClient(handler)
+        {
+            BaseAddress = new Uri(settings.BaseUrl!), Timeout = TimeSpan.FromSeconds(30),
+            // The server at the other end is chosen by a visitor: do not let it fill our memory.
+            MaxResponseContentBufferSize = 32 * 1024 * 1024
+        };
     }
 
     private static string Describe(Exception ex, Uri baseUri)
@@ -183,7 +188,6 @@ public sealed class ServiceLayerConnections(
         HttpRequestException { InnerException: System.Security.Authentication.AuthenticationException } =>
             $"The TLS certificate of {baseUri.Host} is not trusted. If it is a self-signed test server, tick \"Accept self-signed certificate\".",
         HttpRequestException => $"Could not reach {baseUri.Authority}. Check the address and that it is reachable from the internet.",
-        TaskCanceledException => $"{baseUri.Authority} did not answer in time.",
         _ => "Could not connect to Service Layer."
     };
 

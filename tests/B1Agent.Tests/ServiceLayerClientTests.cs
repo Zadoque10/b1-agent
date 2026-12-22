@@ -242,4 +242,37 @@ public class ServiceLayerClientTests
         Assert.Equal(400, (await Assert.ThrowsAsync<ServiceLayerException>(() => rejecting.CreateSalesQuotationAsync(Draft))).StatusCode);
         await Assert.ThrowsAsync<HttpRequestException>(() => unreachable.CreateSalesQuotationAsync(Draft));
     }
+
+    [Theory]
+    [InlineData("""{"error":{"code":-5002,"message":{"lang":"en-us","value":"No permission"}}}""")] // v1
+    [InlineData("""{"error":{"code":"-5002","message":"No permission"}}""")]                         // v2 (OData 4)
+    public async Task Reads_the_error_text_of_both_API_versions_and_leaves_the_query_out(string body)
+    {
+        var (client, _) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : FakeServiceLayerHandler.Json(body, HttpStatusCode.Forbidden));
+
+        var ex = await Assert.ThrowsAsync<ServiceLayerException>(() => client.SearchItemsAsync("printer", 5));
+
+        Assert.Equal("Service Layer GET Items failed with 403 Forbidden: No permission", ex.Message);
+    }
+
+    [Fact]
+    public async Task Timeouts_and_pages_that_are_not_JSON_become_Service_Layer_errors()
+    {
+        var (slow, _) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : throw new TaskCanceledException());
+        var (proxy, _) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : FakeServiceLayerHandler.Json("<html>Sign in</html>"));
+
+        await Assert.ThrowsAsync<ServiceLayerException>(() => slow.SearchItemsAsync("x", 5));
+        await Assert.ThrowsAsync<ServiceLayerException>(() => proxy.SearchItemsAsync("x", 5));
+    }
+
+    [Fact]
+    public async Task Scans_stop_at_an_empty_page_that_links_to_itself()
+    {
+        var (client, handler) = Create(r => r.Method == HttpMethod.Post
+            ? FakeServiceLayerHandler.Json(LoginOk)
+            : FakeServiceLayerHandler.Json("""{"value":[],"odata.nextLink":"Invoices?$skip=100"}"""));
+
+        Assert.Empty(await client.GetAllOpenInvoicesAsync(null));
+        Assert.Equal(2, handler.Requests.Count); // login + one page
+    }
 }

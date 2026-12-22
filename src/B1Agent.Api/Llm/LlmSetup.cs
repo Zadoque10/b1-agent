@@ -29,6 +29,11 @@ public sealed class LlmOptions
 
 public static class LlmSetup
 {
+    /// <summary>True when the model could not be reached or refused the call (network, quota, key), as opposed to a bug here.</summary>
+    public static bool IsProviderFailure(Exception ex, CancellationToken ct) =>
+        ex is ClientResultException or HttpRequestException or AggregateException or TimeoutException ||
+        (ex is OperationCanceledException && !ct.IsCancellationRequested);
+
     /// <summary>
     /// Registers the LLM as an <see cref="IChatClient"/> with the tool-calling loop enabled.
     /// This is the only place that knows which LLM vendor is used; swapping vendors means changing this method

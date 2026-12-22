@@ -267,7 +267,7 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
             // Without this, Service Layer pages at 20 rows regardless of $top.
             request.Headers.TryAddWithoutValidation("Prefer", $"odata.maxpagesize={pageSize ?? _options.MaxRows}");
             return request;
-        }, "GET " + relativeUrl, notFoundIsNull, ct);
+        }, "GET " + relativeUrl.Split('?')[0], notFoundIsNull, ct); // the query is noise in an error message
 
     /// <summary>Follows nextLink pages until the collection ends or MaxScanRows is reached.</summary>
     private async Task<List<T>> ScanAsync<T>(string relativeUrl, CancellationToken ct)
@@ -278,7 +278,8 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         {
             var page = await GetAsync<SlCollection<T>>(next, ct, pageSize: ScanPageSize);
             rows.AddRange(page!.Value);
-            next = page.NextLink;
+            // An empty page ends the scan even if it links to another one, or a faulty server could keep us here forever.
+            next = page.Value.Count == 0 ? null : page.NextLink;
         }
 
         if (next is not null)
@@ -292,7 +293,7 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
     {
         var version = await EnsureSessionAsync(ct);
 
-        using (var first = await _http.SendAsync(createRequest(), ct))
+        using (var first = await SendOnceAsync(createRequest(), ct))
         {
             if (first.StatusCode != HttpStatusCode.Unauthorized)
                 return await ReadAsync<T>(first, operation, notFoundIsNull, ct);
@@ -301,9 +302,25 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         _logger.LogInformation("Service Layer session expired, logging in again");
         await RenewSessionAsync(version, ct);
 
-        using var retry = await _http.SendAsync(createRequest(), ct);
+        using var retry = await SendOnceAsync(createRequest(), ct);
         return await ReadAsync<T>(retry, operation, notFoundIsNull, ct);
     }
+
+    // HttpClient reports its own timeout as a cancellation, which callers would mistake for the user leaving.
+    private async Task<HttpResponseMessage> SendOnceAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        try
+        {
+            return await _http.SendAsync(request, ct);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new ServiceLayerException("Service Layer did not answer in time.", inner: ex);
+        }
+    }
+
+    // Not JSON, or in an encoding we cannot read: typically a proxy or login page instead of Service Layer.
+    private static bool IsUnreadable(Exception ex) => ex is JsonException or NotSupportedException or InvalidOperationException;
 
     private static async Task<T?> ReadAsync<T>(HttpResponseMessage response, string operation, bool notFoundIsNull, CancellationToken ct) where T : class
     {
@@ -313,8 +330,15 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         if (!response.IsSuccessStatusCode)
             throw await ToExceptionAsync(response, operation, ct);
 
-        return await response.Content.ReadFromJsonAsync<T>(Json, ct)
-               ?? throw new ServiceLayerException($"Empty response from Service Layer for {operation}");
+        try
+        {
+            return await response.Content.ReadFromJsonAsync<T>(Json, ct)
+                   ?? throw new ServiceLayerException($"Empty response from Service Layer for {operation}");
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            throw new ServiceLayerException($"The response to {operation} is not valid Service Layer JSON.", inner: ex);
+        }
     }
 
     private async Task<int> EnsureSessionAsync(CancellationToken ct)
@@ -335,7 +359,8 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
             if (_sessionVersion != expiredVersion) return;
 
             var body = new { _options.CompanyDB, _options.UserName, _options.Password };
-            using var response = await _http.PostAsJsonAsync("Login", body, WriteJson, ct);
+            using var response = await SendOnceAsync(
+                new HttpRequestMessage(HttpMethod.Post, "Login") { Content = JsonContent.Create(body, options: WriteJson) }, ct);
             if (!response.IsSuccessStatusCode)
                 throw await ToExceptionAsync(response, "Login", ct);
 
@@ -354,9 +379,9 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         try
         {
             var error = await response.Content.ReadFromJsonAsync<SlError>(Json, ct);
-            detail = error?.Error?.Message?.Value;
+            detail = error?.Error?.Text;
         }
-        catch (JsonException)
+        catch (Exception ex) when (IsUnreadable(ex))
         {
             // Not a Service Layer error body (proxy page, empty body...). Fall back to the status code.
         }

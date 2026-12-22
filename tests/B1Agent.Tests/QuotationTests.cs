@@ -141,6 +141,48 @@ public class QuotationTests
         Assert.Equal(ActionStatus.Pending, demo.Quotations.Get(proposal.ActionId)!.Status);
     }
 
+    [Fact]
+    public async Task When_SAP_does_not_answer_the_proposal_cannot_be_sent_a_second_time()
+    {
+        var demo = new Demo();
+        var writer = new FailingWriter(new WriteOutcomeUnknownException("timeout"));
+        var quotations = demo.As("browser-1", writer: writer);
+        var proposal = await quotations.PrepareAsync("C20000", [new("A00001", 1)]);
+
+        var first = await Assert.ThrowsAsync<ActionException>(() => quotations.ConfirmAsync(proposal.ActionId));
+        var second = await Assert.ThrowsAsync<ActionException>(() => quotations.ConfirmAsync(proposal.ActionId));
+
+        Assert.Contains($"ref {proposal.ActionId}", first.Message); // what to look for in SAP
+        Assert.Equal(first.Message, second.Message);
+        Assert.Equal(1, writer.Attempts);
+        Assert.Equal(ActionStatus.Unknown, quotations.Get(proposal.ActionId)!.Status);
+    }
+
+    [Fact]
+    public async Task When_SAP_rejects_the_quotation_the_user_can_confirm_again()
+    {
+        var demo = new Demo();
+        var quotations = demo.As("browser-1", writer: new FailingWriter(new ServiceLayerException("Item is inactive", 400)));
+        var proposal = await quotations.PrepareAsync("C20000", [new("A00001", 1)]);
+
+        await Assert.ThrowsAsync<ServiceLayerException>(() => quotations.ConfirmAsync(proposal.ActionId));
+
+        Assert.Equal(ActionStatus.Pending, quotations.Get(proposal.ActionId)!.Status);
+        await demo.Quotations.ConfirmAsync(proposal.ActionId);
+        Assert.Single(demo.Sap.CreatedQuotations);
+    }
+
+    private sealed class FailingWriter(Exception failure) : ISapB1Writer
+    {
+        public int Attempts { get; private set; }
+
+        public Task<CreatedDocument> CreateSalesQuotationAsync(QuotationDraft draft, CancellationToken ct = default)
+        {
+            Attempts++;
+            return Task.FromException<CreatedDocument>(failure);
+        }
+    }
+
     private static WebApplicationFactory<Program> AppWith(IChatClient llm) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureTestServices(s =>
         {

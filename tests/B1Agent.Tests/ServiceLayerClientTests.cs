@@ -210,4 +210,36 @@ public class ServiceLayerClientTests
         Assert.Contains("\"DocDueDate\":\"2026-10-23\"", body);
         Assert.Contains("\"DocumentLines\":[{\"ItemCode\":\"A00001\",\"Quantity\":3,\"UnitPrice\":450", body);
     }
+
+    private static readonly QuotationDraft Draft = new("C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m)], "ref abc");
+
+    public static TheoryData<string> AmbiguousAnswers => ["timeout", "dropped", "gateway", "garbage"];
+
+    [Theory, MemberData(nameof(AmbiguousAnswers))]
+    public async Task A_quotation_without_a_clear_answer_is_reported_as_unknown_not_as_failed(string answer)
+    {
+        var (client, _) = Create(r => r.RequestUri!.AbsolutePath.EndsWith("/Login") ? FakeServiceLayerHandler.Json(LoginOk) : answer switch
+        {
+            "timeout" => throw new TaskCanceledException("timeout"),
+            "dropped" => throw new HttpRequestException(HttpRequestError.ResponseEnded),
+            "gateway" => FakeServiceLayerHandler.Json("<html>Bad gateway</html>", HttpStatusCode.BadGateway),
+            _ => FakeServiceLayerHandler.Json("<html>", HttpStatusCode.Created)
+        });
+
+        await Assert.ThrowsAsync<WriteOutcomeUnknownException>(() => client.CreateSalesQuotationAsync(Draft));
+    }
+
+    [Fact]
+    public async Task A_quotation_SAP_rejects_or_never_received_is_a_plain_failure()
+    {
+        var (rejecting, _) = Create(r => r.RequestUri!.AbsolutePath.EndsWith("/Login")
+            ? FakeServiceLayerHandler.Json(LoginOk)
+            : FakeServiceLayerHandler.Json("""{"error":{"code":-10,"message":{"value":"Item is inactive"}}}""", HttpStatusCode.BadRequest));
+        var (unreachable, _) = Create(r => r.RequestUri!.AbsolutePath.EndsWith("/Login")
+            ? FakeServiceLayerHandler.Json(LoginOk)
+            : throw new HttpRequestException(HttpRequestError.ConnectionError));
+
+        Assert.Equal(400, (await Assert.ThrowsAsync<ServiceLayerException>(() => rejecting.CreateSalesQuotationAsync(Draft))).StatusCode);
+        await Assert.ThrowsAsync<HttpRequestException>(() => unreachable.CreateSalesQuotationAsync(Draft));
+    }
 }

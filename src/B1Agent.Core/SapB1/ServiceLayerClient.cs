@@ -198,14 +198,34 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
             DocumentLines = draft.Lines.Select(l => new { l.ItemCode, l.Quantity, l.UnitPrice }).ToList()
         };
 
-        var created = await SendAsync<SlCreated>(() => new HttpRequestMessage(HttpMethod.Post, "Quotations")
-        {
-            Content = JsonContent.Create(body, options: WriteJson)
-        }, "POST Quotations", notFoundIsNull: false, ct);
+        // Log in first, so that a login problem is reported as what it is: nothing was sent yet.
+        await EnsureSessionAsync(ct);
 
-        _logger.LogInformation("Created sales quotation {DocNum} for {CardCode}", created!.DocNum, draft.CardCode);
+        SlCreated created;
+        try
+        {
+            created = (await SendAsync<SlCreated>(() => new HttpRequestMessage(HttpMethod.Post, "Quotations")
+            {
+                Content = JsonContent.Create(body, options: WriteJson)
+            }, "POST Quotations", notFoundIsNull: false, ct))!;
+        }
+        catch (Exception ex) when (!IsRefusal(ex))
+        {
+            _logger.LogError(ex, "No usable answer to POST Quotations for {CardCode}; the quotation may exist", draft.CardCode);
+            throw new WriteOutcomeUnknownException("SAP Business One did not confirm whether the quotation was created.", ex);
+        }
+
+        _logger.LogInformation("Created sales quotation {DocNum} for {CardCode}", created.DocNum, draft.CardCode);
         return new CreatedDocument(created.DocEntry, created.DocNum);
     }
+
+    /// <summary>True when the failure proves SAP did not create the document: it said no, or was never reached.</summary>
+    private static bool IsRefusal(Exception ex) => ex switch
+    {
+        ServiceLayerException { StatusCode: >= 400 and < 500 } => true,
+        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError } => true,
+        _ => false
+    };
 
     private DateOnly Today() => DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
 

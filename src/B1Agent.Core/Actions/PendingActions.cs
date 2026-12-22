@@ -36,7 +36,8 @@ public sealed record QuotationProposal(
     string Target,
     bool WritesAllowed);
 
-public enum ActionStatus { Pending, Confirmed, Cancelled, Expired }
+/// <summary><c>Unknown</c>: it was sent to SAP but no answer came back, so it may exist and must not be sent again.</summary>
+public enum ActionStatus { Pending, Confirmed, Cancelled, Expired, Unknown }
 
 public sealed record ActionState(QuotationProposal Proposal, ActionStatus Status, CreatedDocument? Created)
 {
@@ -75,7 +76,7 @@ public sealed class PendingActionStore(TimeProvider time)
 
     /// <summary>
     /// Moves a pending proposal to "in progress" exactly once, so a double click cannot create two quotations.
-    /// The caller must then call <see cref="Complete"/> or <see cref="Release"/>.
+    /// The caller must then call <see cref="Complete"/>, <see cref="Release"/> or <see cref="MarkUnknown"/>.
     /// </summary>
     public QuotationProposal Claim(string actionId, string owner, string sourceId)
     {
@@ -84,8 +85,7 @@ public sealed class PendingActionStore(TimeProvider time)
             var state = Get(actionId, owner) ?? throw new ActionException("This proposal does not exist. Ask the assistant to prepare it again.");
             if (state.SourceId != sourceId)
                 throw new ActionException("This proposal was prepared against a different SAP company. Ask the assistant to prepare it again.");
-            if (state.Status != ActionStatus.Pending)
-                throw new ActionException($"This proposal is already {state.Status.ToString().ToLowerInvariant()}.");
+            EnsurePending(state);
 
             _actions[actionId] = state with { Status = ActionStatus.Confirmed };
             return state.Proposal;
@@ -99,15 +99,26 @@ public sealed class PendingActionStore(TimeProvider time)
     public void Release(string actionId) =>
         _actions.AddOrUpdate(actionId, _ => throw new ActionException("Unknown proposal."), (_, s) => s with { Status = ActionStatus.Pending });
 
+    /// <summary>Closes a claimed proposal whose write got no answer, so it cannot be sent a second time.</summary>
+    public void MarkUnknown(string actionId) =>
+        _actions.AddOrUpdate(actionId, _ => throw new ActionException("Unknown proposal."), (_, s) => s with { Status = ActionStatus.Unknown });
+
     public ActionState Cancel(string actionId, string owner)
     {
         lock (_gate)
         {
             var state = Get(actionId, owner) ?? throw new ActionException("This proposal does not exist.");
-            if (state.Status != ActionStatus.Pending)
-                throw new ActionException($"This proposal is already {state.Status.ToString().ToLowerInvariant()}.");
+            EnsurePending(state);
             return _actions[actionId] = state with { Status = ActionStatus.Cancelled };
         }
+    }
+
+    private static void EnsurePending(ActionState state)
+    {
+        if (state.Status == ActionStatus.Pending) return;
+        throw new ActionException(state.Status == ActionStatus.Unknown
+            ? QuotationService.CheckSapFirst(state.Proposal.ActionId)
+            : $"This proposal is already {state.Status.ToString().ToLowerInvariant()}.");
     }
 
     private void PurgeExpired()
@@ -177,6 +188,7 @@ public sealed class QuotationService(
     /// <summary>Called by the API when a person clicks Confirm. Never exposed as an LLM tool.</summary>
     public async Task<CreatedDocument> ConfirmAsync(string actionId, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         if (!source.WritesAllowed)
             throw new ActionException($"This connection to {source.Label} is read-only. Reconnect with \"Allow creating quotations\" ticked to create it.");
 
@@ -189,9 +201,15 @@ public sealed class QuotationService(
                 proposal.Lines.Select(l => new QuotationDraftLine(l.ItemCode, l.Quantity, l.UnitPrice)).ToList(),
                 $"Prepared by B1 Agent and confirmed by a user (ref {proposal.ActionId}).");
 
-            var created = await source.Writer.CreateSalesQuotationAsync(draft, ct);
+            // Not the request's token: closing the browser tab must not abandon a write that is already on its way.
+            var created = await source.Writer.CreateSalesQuotationAsync(draft, CancellationToken.None);
             store.Complete(actionId, created);
             return created;
+        }
+        catch (WriteOutcomeUnknownException)
+        {
+            store.MarkUnknown(actionId);
+            throw new ActionException(CheckSapFirst(actionId));
         }
         catch
         {
@@ -199,6 +217,11 @@ public sealed class QuotationService(
             throw;
         }
     }
+
+    // The reference is written to the quotation's Remarks, so the user can find it in SAP B1.
+    internal static string CheckSapFirst(string actionId) =>
+        $"SAP did not answer, so the quotation may or may not have been created. Look for \"ref {actionId}\" in the quotation remarks " +
+        "in SAP B1 before asking for a new one.";
 
     public ActionState Cancel(string actionId) => store.Cancel(actionId, Owner);
 

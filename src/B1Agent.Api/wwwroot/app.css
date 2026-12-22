@@ -350,12 +350,13 @@ button { font: inherit; }
 /* ---------------------------------------------------------------- connect drawer */
 .btn-gold-outline { width: 100%; margin-top: 12px; cursor: pointer; background: transparent; border: 1px dashed rgba(226, 197, 138, .55); color: var(--gold); padding: 11px; border-radius: 10px; font: 600 11px var(--sans); letter-spacing: .16em; text-transform: uppercase; transition: background .25s, border-color .25s; }
 .btn-gold-outline:hover { background: rgba(226, 197, 138, .07); border-style: solid; }
-.drawer-backdrop { position: fixed; inset: 0; background: rgba(5, 5, 5, .55); backdrop-filter: blur(3px); z-index: 80; animation: fadeIn .25s ease; }
-@keyframes fadeIn { from { opacity: 0; } }
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100%); z-index: 90; background: linear-gradient(180deg, #161310, #0a0a0a); color: var(--cream); padding: 34px 30px 30px; overflow-y: auto; transform: translateX(105%); transition: transform .45s cubic-bezier(.2, .7, .2, 1); box-shadow: -30px 0 60px -20px rgba(0, 0, 0, .6); }
+.drawer { position: fixed; inset: 0 0 0 auto; margin: 0; border: 0; width: min(460px, 100%); max-width: none; height: 100%; max-height: none; background: linear-gradient(180deg, #161310, #0a0a0a); color: var(--cream); padding: 34px 30px 30px; overflow-y: auto; overscroll-behavior: contain; }
+.drawer[open] { animation: drawerIn .35s cubic-bezier(.2, .7, .2, 1); }
+.drawer::backdrop { background: rgba(5, 5, 5, .55); backdrop-filter: blur(3px); }
+@keyframes drawerIn { from { transform: translateX(100%); } }
+html:has(dialog[open]) { overflow: hidden; }
 .drawer::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: linear-gradient(180deg, transparent, #c9a27a 20%, #e2c58a 50%, #c9a27a 80%, transparent); }
-.drawer.open { transform: none; }
-.drawer-close { position: absolute; right: 18px; top: 16px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line-dark); background: transparent; color: var(--cream); font-size: 20px; cursor: pointer; }
+.drawer-close { position: absolute; right: 18px; top: 16px; width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line-dark); background: transparent; color: var(--cream); font-size: 20px; cursor: pointer; }
 .drawer-close:hover { border-color: var(--gold); }
 .drawer-title { font: 300 32px/1.1 var(--display); margin: 4px 0 10px; }
 .drawer-title em { color: var(--gold); }

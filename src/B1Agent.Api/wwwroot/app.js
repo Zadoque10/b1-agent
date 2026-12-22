@@ -272,24 +272,18 @@
 
   // ------------------------------------------------------------ connection drawer
   const drawer = $("drawer");
-  const backdrop = $("drawerBackdrop");
   const form = $("connectForm");
 
-  function openDrawer() {
-    backdrop.hidden = false;
-    drawer.classList.add("open");
-    drawer.setAttribute("aria-hidden", "false");
-    setTimeout(() => (form.hidden ? $("disconnect") : form.elements.baseUrl).focus(), 300);
-  }
-  function closeDrawer() {
-    drawer.classList.remove("open");
-    drawer.setAttribute("aria-hidden", "true");
-    backdrop.hidden = true;
-  }
-  $("openConnect").addEventListener("click", openDrawer);
-  $("closeConnect").addEventListener("click", closeDrawer);
-  backdrop.addEventListener("click", closeDrawer);
-  addEventListener("keydown", (e) => { if (e.key === "Escape" && drawer.classList.contains("open")) closeDrawer(); });
+  // <dialog> gives us the focus trap, Escape, an inert page behind it and focus back on the opening button.
+  $("openConnect").addEventListener("click", () => {
+    drawer.showModal();
+    (form.hidden ? $("disconnect") : form.elements.baseUrl).focus();
+  });
+  $("closeConnect").addEventListener("click", () => drawer.close());
+  // The panel fills the dialog, so a press on the dialog element outside its box is a press on the backdrop.
+  drawer.addEventListener("pointerdown", (e) => {
+    if (e.target === drawer && e.clientX < drawer.getBoundingClientRect().left) drawer.close();
+  });
 
   function showConnection(c) {
     const customer = c.kind === "Customer";
@@ -339,6 +333,7 @@
       }
       f.password.value = "";
       await dataSourceChanged();
+      $("disconnect").focus();
     } catch {
       err.textContent = "Could not reach this server.";
       err.hidden = false;
@@ -351,6 +346,7 @@
   $("disconnect").addEventListener("click", async () => {
     await fetch("/api/connection", { method: "DELETE" }).catch(() => {});
     await dataSourceChanged();
+    if (!form.hidden) form.elements.baseUrl.focus();
   });
 
   async function loadTools() {

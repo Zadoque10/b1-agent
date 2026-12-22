@@ -504,6 +504,8 @@
     const buttons = actions.querySelectorAll("[data-act]");
     const confirm = actions.querySelector("[data-act=confirm]");
 
+    let acting = false; // disabling the clicked button drops its focus, so remember that the user was here
+
     const say = (message, err) => {
       el.querySelector(".proposal-done")?.remove();
       const done = document.createElement("div");
@@ -515,7 +517,7 @@
     };
     const finish = (status, message, err) => {
       clearTimeout(expiry);
-      const hadFocus = el.contains(document.activeElement);
+      const hadFocus = acting || el.contains(document.activeElement);
       actions.remove();
       el.querySelector(".proposal-foot")?.remove();
       el.querySelector(".proposal-status").textContent = status;
@@ -528,6 +530,8 @@
       say(message, true);
       confirm.textContent = "Confirm and create";
       buttons.forEach((b) => (b.disabled = b === confirm && !p.writesAllowed));
+      confirm.focus({ preventScroll: true });
+      acting = false;
     };
     const created = (docNum) => {
       finish("CREATED", `Created in ${p.target} as sales quotation #${docNum}.`);
@@ -556,6 +560,7 @@
 
     buttons.forEach((btn) => btn.addEventListener("click", async () => {
       const action = btn.dataset.act;
+      acting = true;
       buttons.forEach((b) => (b.disabled = true));
       el.querySelector(".proposal-done")?.remove();
       if (action === "confirm") confirm.textContent = "Creating…";

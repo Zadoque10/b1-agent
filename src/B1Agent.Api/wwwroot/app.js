@@ -163,6 +163,14 @@
 
   // ------------------------------------------------------------ title reveal
   function revealTitle(el) {
+    // Screen readers get the sentence once, not letter by letter.
+    const spoken = document.createElement("span");
+    spoken.className = "sr-only";
+    spoken.textContent = el.textContent;
+    const visual = document.createElement("span");
+    visual.setAttribute("aria-hidden", "true");
+    visual.append(...el.childNodes);
+    el.append(spoken, visual);
     let delay = 0;
     const walk = (node) => {
       [...node.childNodes].forEach((child) => {
@@ -187,7 +195,7 @@
         }
       });
     };
-    walk(el);
+    walk(visual);
   }
 
   // ------------------------------------------------------------ scroll progress
@@ -239,7 +247,7 @@
       const h = await getJson("/api/health");
       state.health = h;
       const source = h.sapMode === "Demo" ? "OEC Computers · Demo" : h.sapLabel;
-      $("statusText").textContent = h.llmConfigured ? h.model : "Chat model offline";
+      $("statusText").textContent = h.llmConfigured ? h.model : "Chat offline";
       pill.classList.remove("ok", "warn", "customer");
       pill.classList.add(h.llmConfigured ? "ok" : "warn");
       if (h.sapMode === "Customer") pill.classList.add("customer");
@@ -753,6 +761,7 @@
   $("reset").addEventListener("click", resetConversation);
 
   // ------------------------------------------------------------ boot
+  if (matchMedia("(max-width: 980px)").matches) $("toolsBox").open = false;
   revealTitle($("title"));
   setPrompts(PROMPTS);
   onScroll();

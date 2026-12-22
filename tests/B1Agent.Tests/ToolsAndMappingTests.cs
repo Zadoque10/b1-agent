@@ -107,9 +107,10 @@ public class ToolsAndMappingTests
         public Task<IReadOnlyList<DocumentSummary>> GetOpenInvoicesAsync(string? c, int t, CancellationToken ct) => throw Fail();
         public Task<IReadOnlyList<DocumentSummary>> GetAllOpenInvoicesAsync(string? c, CancellationToken ct) => throw Fail();
         public Task<IReadOnlyList<DocumentSummary>> GetLateSalesOrdersAsync(int t, CancellationToken ct) => throw Fail();
+        public Task<IReadOnlyList<DocumentSummary>> GetAllLateSalesOrdersAsync(CancellationToken ct) => throw Fail();
         public Task<IReadOnlyList<IncomingSupply>> GetIncomingSupplyAsync(string i, CancellationToken ct) => throw Fail();
         public Task<IReadOnlyList<ItemStockLevel>> GetStockLevelsAsync(CancellationToken ct) => throw Fail();
         public Task<ItemPricing?> GetItemPricingAsync(string i, CancellationToken ct) => throw Fail();
-        public Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithBalanceAsync(CancellationToken ct) => throw Fail();
+        public Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithExposureAsync(CancellationToken ct) => throw Fail();
     }
 }

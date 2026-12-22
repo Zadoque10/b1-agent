@@ -43,16 +43,19 @@ public sealed class B1Insights(ISapB1Client sap, IOptions<PolicyOptions> policy,
         if (pricing is null) return null;
 
         var customer = string.IsNullOrWhiteSpace(cardCode) ? null : await sap.GetBusinessPartnerAsync(cardCode, ct);
-        return Calculations.Price(pricing, customer, Policy);
+        var price = Calculations.Price(pricing, customer, Policy);
+        return customer is null && price is not null && !string.IsNullOrWhiteSpace(cardCode)
+            ? price with { Note = $"No business partner with code '{cardCode}'. {price.Note}" }
+            : price;
     }
 
     /// <summary>The morning view for a finance or operations lead. Deterministic: no LLM involved.</summary>
     public async Task<DailyBrief> GetDailyBriefAsync(CancellationToken ct = default)
     {
         var invoicesTask = sap.GetAllOpenInvoicesAsync(null, ct);
-        var lateTask = sap.GetLateSalesOrdersAsync(int.MaxValue, ct);
+        var lateTask = sap.GetAllLateSalesOrdersAsync(ct);
         var stockTask = sap.GetStockLevelsAsync(ct);
-        var customersTask = sap.GetCustomersWithBalanceAsync(ct);
+        var customersTask = sap.GetCustomersWithExposureAsync(ct);
         await Task.WhenAll(invoicesTask, lateTask, stockTask, customersTask);
 
         var invoices = invoicesTask.Result;

@@ -75,6 +75,6 @@ public sealed record QuotationDraft(
     IReadOnlyList<QuotationDraftLine> Lines,
     string Comments);
 
-public sealed record QuotationDraftLine(string ItemCode, decimal Quantity, decimal UnitPrice);
+public sealed record QuotationDraftLine(string ItemCode, decimal Quantity, decimal UnitPrice, string Currency);
 
 public sealed record CreatedDocument(int DocEntry, int DocNum);

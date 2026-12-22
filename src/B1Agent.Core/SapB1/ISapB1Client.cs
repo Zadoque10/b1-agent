@@ -27,6 +27,9 @@ public interface ISapB1Client
     /// <summary>Open sales orders whose due date has already passed.</summary>
     Task<IReadOnlyList<DocumentSummary>> GetLateSalesOrdersAsync(int top, CancellationToken ct = default);
 
+    /// <summary>Every late sales order (paged), for the totals in the daily brief.</summary>
+    Task<IReadOnlyList<DocumentSummary>> GetAllLateSalesOrdersAsync(CancellationToken ct = default);
+
     /// <summary>Open purchase order lines for an item, soonest expected date first.</summary>
     Task<IReadOnlyList<IncomingSupply>> GetIncomingSupplyAsync(string itemCode, CancellationToken ct = default);
 
@@ -35,8 +38,8 @@ public interface ISapB1Client
 
     Task<ItemPricing?> GetItemPricingAsync(string itemCode, CancellationToken ct = default);
 
-    /// <summary>Customers with a non-zero account balance, for credit monitoring.</summary>
-    Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithBalanceAsync(CancellationToken ct = default);
+    /// <summary>Customers who owe money or have open orders, for credit monitoring.</summary>
+    Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithExposureAsync(CancellationToken ct = default);
 }
 
 /// <summary>

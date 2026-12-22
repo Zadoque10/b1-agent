@@ -19,14 +19,14 @@ public static class Calculations
     {
         var customers = openInvoices
             .Where(i => i.OpenBalance != 0)
-            .GroupBy(i => (i.CardCode, i.CardName))
+            .GroupBy(i => i.CardCode) // not by name: documents keep the name the customer had at the time
             .Select(g =>
             {
                 decimal Bucket(Func<int, bool> inBucket) => g.Where(i => inBucket(i.DaysOverdue)).Sum(i => i.OpenBalance);
                 var total = g.Sum(i => i.OpenBalance);
                 var notDue = Bucket(d => d <= 0);
                 return new CustomerAging(
-                    g.Key.CardCode, g.Key.CardName,
+                    g.Key, g.MaxBy(i => i.DocDate)!.CardName,
                     notDue, Bucket(d => d is >= 1 and <= 30), Bucket(d => d is >= 31 and <= 60),
                     Bucket(d => d is >= 61 and <= 90), Bucket(d => d > 90),
                     total, total - notDue, g.Max(i => i.DaysOverdue), g.Count());
@@ -92,13 +92,14 @@ public static class Calculations
             .OrderBy(s => s.ExpectedDate)
             .ToList();
 
+        // A purchase order past its expected date will arrive some day, but nobody knows which, so it cannot back a date.
         DateOnly? fullDate = availableNow >= requested ? today : null;
         var cumulative = availableNow;
-        foreach (var s in supply)
+        foreach (var s in supply.Where(s => s.ExpectedDate >= today))
         {
             if (fullDate is not null) break;
             cumulative += s.Quantity;
-            if (cumulative >= requested) fullDate = s.ExpectedDate < today ? today : s.ExpectedDate;
+            if (cumulative >= requested) fullDate = s.ExpectedDate;
         }
 
         var shortfall = Math.Max(0m, requested - (availableNow + supply.Sum(s => s.Quantity)));
@@ -109,6 +110,8 @@ public static class Calculations
             ? Text($"Yes: {availableNow:#,0.##} available {where} now, enough for {requested:#,0.##}.")
             : fullDate is not null
                 ? Text($"Not today: {Math.Max(0, availableNow):#,0.##} available {where} now. The full {requested:#,0.##} can ship from {fullDate:yyyy-MM-dd}, when incoming purchase orders arrive.")
+                : shortfall == 0
+                ? Text($"Not today: {Math.Max(0, availableNow):#,0.##} available {where} now. Open purchase orders would cover {requested:#,0.##}, but some are past their expected date, so there is no reliable ship date. Check with purchasing.")
                 : Text($"Not enough: {Math.Max(0, availableNow):#,0.##} available {where} now and open purchase orders still leave {shortfall:#,0.##} short. A new purchase is needed.");
 
         return new Availability(stock.ItemCode, stock.ItemName, whs, requested, availableNow, canShipNow, fullDate, shortfall, supply, summary);

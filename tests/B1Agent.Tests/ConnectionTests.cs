@@ -169,10 +169,9 @@ public class ConnectionTests
         var attempts = Enumerable.Range(0, 2).Select(i => Task.Run(() => connections.ConnectAsync($"browser-{i}", Request))).ToArray();
         SpinWait.SpinUntil(() => Volatile.Read(ref started) == 2, TimeSpan.FromSeconds(5));
         gate.SetResult();
-        await ((Task)Task.WhenAll(attempts)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await Assert.ThrowsAsync<ConnectionException>(() => Task.WhenAll(attempts));
 
-        Assert.Single(attempts, a => a.IsCompletedSuccessfully);
-        Assert.IsType<ConnectionException>(Assert.Single(attempts, a => a.IsFaulted).Exception!.InnerException);
+        Assert.True(attempts[0].IsCompletedSuccessfully != attempts[1].IsCompletedSuccessfully);
     }
 
     // ---------------------------------------------------------------- rate limiting

@@ -160,13 +160,19 @@ public sealed class QuotationService(
         {
             var price = await insights.GetPriceAsync(r.ItemCode, bp.CardCode, ct)
                         ?? throw new ActionException($"Item '{r.ItemCode}' does not exist or has no price.");
-            var availability = await insights.CheckAvailabilityAsync(price.ItemCode, r.Quantity, null, ct);
+            // Two lines for the same item share its stock.
+            var promised = lines.Where(l => l.ItemCode == price.ItemCode).Sum(l => l.Quantity);
+            var availability = await insights.CheckAvailabilityAsync(price.ItemCode, promised + r.Quantity, null, ct);
 
             lines.Add(new QuotationProposalLine(
                 price.ItemCode, price.ItemName, r.Quantity, price.Price, price.Currency,
-                Math.Round(price.Price * r.Quantity, 2), price.PriceList,
+                Math.Round(price.Price * r.Quantity, 2, MidpointRounding.AwayFromZero), price.PriceList,
                 availability?.AvailableNow ?? 0, availability?.CanShipNow ?? false, availability?.FullQuantityDate));
         }
+
+        var currencies = lines.Select(l => l.Currency).Distinct().ToList();
+        if (currencies.Count > 1)
+            throw new ActionException($"These items are priced in different currencies ({string.Join(", ", currencies)}). Prepare one quotation per currency.");
 
         var total = lines.Sum(l => l.LineTotal);
         var credit = await insights.CheckCreditAsync(bp.CardCode, total, ct);
@@ -198,7 +204,7 @@ public sealed class QuotationService(
             var draft = new QuotationDraft(
                 proposal.CardCode,
                 proposal.ValidUntil,
-                proposal.Lines.Select(l => new QuotationDraftLine(l.ItemCode, l.Quantity, l.UnitPrice)).ToList(),
+                proposal.Lines.Select(l => new QuotationDraftLine(l.ItemCode, l.Quantity, l.UnitPrice, l.Currency)).ToList(),
                 $"Prepared by B1 Agent and confirmed by a user (ref {proposal.ActionId}).");
 
             // Not the request's token: closing the browser tab must not abandon a write that is already on its way.

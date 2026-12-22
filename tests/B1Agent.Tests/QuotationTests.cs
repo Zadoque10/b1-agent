@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
 using B1Agent.Core.Actions;
 using B1Agent.Core.Agent;
@@ -170,6 +171,35 @@ public class QuotationTests
         Assert.Equal(ActionStatus.Pending, quotations.Get(proposal.ActionId)!.Status);
         await demo.Quotations.ConfirmAsync(proposal.ActionId);
         Assert.Single(demo.Sap.CreatedQuotations);
+    }
+
+    [Fact]
+    public async Task Two_lines_for_the_same_item_share_its_stock()
+    {
+        // 103 units of A00001 are available.
+        var proposal = await new Demo().Quotations.PrepareAsync("C20000", [new("A00001", 60), new("A00001", 60)]);
+        Assert.Equal([true, false], proposal.Lines.Select(l => l.CanShipNow));
+    }
+
+    [Fact]
+    public async Task Items_priced_in_different_currencies_are_not_added_up()
+    {
+        var sap = DispatchProxy.Create<ISapB1Client, EuroPriceForA00005>();
+        ((EuroPriceForA00005)(object)sap).Inner = new Demo().Sap;
+
+        var ex = await Assert.ThrowsAsync<ActionException>(() => new Demo(sap).Quotations.PrepareAsync("C20000", TwoPrinters));
+        Assert.Contains("different currencies (USD, EUR)", ex.Message);
+    }
+
+    /// <summary>The demo company, except that one item is priced in euros.</summary>
+    public class EuroPriceForA00005 : DispatchProxy
+    {
+        public ISapB1Client Inner { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
+            method!.Name == nameof(ISapB1Client.GetItemPricingAsync) && (string)args![0]! == "A00005"
+                ? Task.FromResult<ItemPricing?>(new ItemPricing("A00005", "Printer", [new PriceListPrice(1, 900m, "EUR")]))
+                : method.Invoke(Inner, args);
     }
 
     private sealed class FailingWriter(Exception failure) : ISapB1Writer

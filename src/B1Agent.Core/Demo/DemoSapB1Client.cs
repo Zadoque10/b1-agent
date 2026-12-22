@@ -21,12 +21,13 @@ public sealed class DemoSapB1Client : ISapB1Client, ISapB1Writer
     private readonly List<(int DocNum, string Supplier, string ItemCode, string Whs, decimal Qty, int InDays)> _purchaseLines;
     private readonly ConcurrentDictionary<int, QuotationDraft> _quotations = new();
     private readonly TimeProvider _time;
+    private readonly DateOnly _seedDate;
     private int _nextQuotation = 2000;
 
     public DemoSapB1Client(TimeProvider time)
     {
         _time = time;
-        var today = Today;
+        var today = _seedDate = Today;
 
         // Credit limits and price lists are the stable facts; account balance and open-orders balance
         // are computed below from the invoice and order rows, so they can never drift.
@@ -193,7 +194,12 @@ public sealed class DemoSapB1Client : ISapB1Client, ISapB1Writer
         Done(Open(_invoices, cardCode, int.MaxValue));
 
     public Task<IReadOnlyList<DocumentSummary>> GetLateSalesOrdersAsync(int top, CancellationToken ct = default) =>
-        Done<IReadOnlyList<DocumentSummary>>(Open(_orders, null, int.MaxValue).Where(o => o.DaysOverdue > 0).Take(Math.Max(1, top)).ToList());
+        Done<IReadOnlyList<DocumentSummary>>(LateOrders().Take(Math.Max(1, top)).ToList());
+
+    public Task<IReadOnlyList<DocumentSummary>> GetAllLateSalesOrdersAsync(CancellationToken ct = default) =>
+        Done<IReadOnlyList<DocumentSummary>>(LateOrders().ToList());
+
+    private IEnumerable<DocumentSummary> LateOrders() => Open(_orders, null, int.MaxValue).Where(o => o.DaysOverdue > 0);
 
     public Task<IReadOnlyList<IncomingSupply>> GetIncomingSupplyAsync(string itemCode, CancellationToken ct = default)
     {
@@ -214,9 +220,9 @@ public sealed class DemoSapB1Client : ISapB1Client, ISapB1Writer
         return Done(item is null ? null : SlMapper.ToPricing(item));
     }
 
-    public Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithBalanceAsync(CancellationToken ct = default) =>
+    public Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithExposureAsync(CancellationToken ct = default) =>
         Done<IReadOnlyList<BusinessPartnerDetail>>(_partners
-            .Where(p => p.CardType == "cCustomer" && p.CurrentAccountBalance > 0)
+            .Where(p => p.CardType == "cCustomer" && (p.CurrentAccountBalance > 0 || p.OpenOrdersBalance > 0))
             .Select(SlMapper.ToDetail)
             .ToList());
 
@@ -235,10 +241,12 @@ public sealed class DemoSapB1Client : ISapB1Client, ISapB1Writer
 
     private IReadOnlyList<DocumentSummary> Open(IEnumerable<SlDocument> docs, string? cardCode, int top)
     {
-        var today = Today;
+        // The server may run for months, so documents keep their distance from today instead of ageing in place.
+        var drift = Today.DayNumber - _seedDate.DayNumber;
         return docs
             .Where(d => string.IsNullOrWhiteSpace(cardCode) || SameCode(d.CardCode, cardCode))
-            .Select(d => SlMapper.ToDocument(d, today))
+            .Select(d => SlMapper.ToDocument(d, _seedDate))
+            .Select(d => d with { DocDate = d.DocDate.AddDays(drift), DueDate = d.DueDate.AddDays(drift) })
             .OrderBy(d => d.DueDate)
             .Take(Math.Max(1, top))
             .ToList();

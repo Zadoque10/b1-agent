@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -19,7 +20,7 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
     // Reading is case-insensitive. Writing keeps .NET's PascalCase, because Service Layer property names
     // (CardCode, DocumentLines, CompanyDB...) are case-sensitive.
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly JsonSerializerOptions WriteJson = new(JsonSerializerDefaults.General);
+    private static readonly JsonSerializerOptions WriteJson = new(JsonSerializerDefaults.General) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     private readonly HttpClient _http;
     private readonly SapB1Options _options;
@@ -129,15 +130,21 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
     public async Task<IReadOnlyList<DocumentSummary>> GetLateSalesOrdersAsync(int top, CancellationToken ct = default)
     {
         var today = Today();
-        var url = ODataQuery.Build("Orders",
-            select: DocumentFields,
-            filter: $"DocumentStatus eq 'bost_Open' and DocDueDate lt {ODataQuery.Literal(SlMapper.FormatDate(today))}",
-            orderBy: "DocDueDate asc",
-            top: Clamp(top));
-
-        var result = await GetAsync<SlCollection<SlDocument>>(url, ct);
+        var result = await GetAsync<SlCollection<SlDocument>>(LateOrdersUrl(today, Clamp(top)), ct);
         return result!.Value.Select(d => SlMapper.ToDocument(d, today)).ToList();
     }
+
+    public async Task<IReadOnlyList<DocumentSummary>> GetAllLateSalesOrdersAsync(CancellationToken ct = default)
+    {
+        var today = Today();
+        return (await ScanAsync<SlDocument>(LateOrdersUrl(today, top: null), ct)).Select(d => SlMapper.ToDocument(d, today)).ToList();
+    }
+
+    private static string LateOrdersUrl(DateOnly today, int? top) => ODataQuery.Build("Orders",
+        select: DocumentFields,
+        filter: $"DocumentStatus eq 'bost_Open' and DocDueDate lt {ODataQuery.Literal(SlMapper.FormatDate(today))}",
+        orderBy: "DocDueDate asc",
+        top: top);
 
     // Header and lines in one round trip with $crossjoin, so we read only the open lines for this item.
     public async Task<IReadOnlyList<IncomingSupply>> GetIncomingSupplyAsync(string itemCode, CancellationToken ct = default)
@@ -176,11 +183,11 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         return item is null ? null : SlMapper.ToPricing(item);
     }
 
-    public async Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithBalanceAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithExposureAsync(CancellationToken ct = default)
     {
         var url = ODataQuery.Build("BusinessPartners",
             select: PartnerDetailFields,
-            filter: "CardType eq 'cCustomer' and CurrentAccountBalance gt 0",
+            filter: "CardType eq 'cCustomer' and (CurrentAccountBalance gt 0 or OpenOrdersBalance gt 0)",
             orderBy: "CardCode");
 
         return (await ScanAsync<SlBusinessPartner>(url, ct)).Select(SlMapper.ToDetail).ToList();
@@ -195,7 +202,8 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
             draft.CardCode,
             DocDueDate = SlMapper.FormatDate(draft.ValidUntil),
             draft.Comments,
-            DocumentLines = draft.Lines.Select(l => new { l.ItemCode, l.Quantity, l.UnitPrice }).ToList()
+            // Without its currency, SAP would read the price in the customer's default one.
+            DocumentLines = draft.Lines.Select(l => new { l.ItemCode, l.Quantity, l.UnitPrice, Currency = string.IsNullOrEmpty(l.Currency) ? null : l.Currency }).ToList()
         };
 
         // Log in first, so that a login problem is reported as what it is: nothing was sent yet.

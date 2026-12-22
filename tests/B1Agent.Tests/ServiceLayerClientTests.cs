@@ -202,16 +202,16 @@ public class ServiceLayerClientTests
         });
 
         var created = await client.CreateSalesQuotationAsync(new QuotationDraft(
-            "C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m)], "ref abc"));
+            "C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m, "USD")], "ref abc"));
 
         Assert.Equal(2045, created.DocNum);
         Assert.EndsWith("/Quotations", handler.Requests.Last().RequestUri!.AbsolutePath);
         // Service Layer property names are case-sensitive.
         Assert.Contains("\"DocDueDate\":\"2026-10-23\"", body);
-        Assert.Contains("\"DocumentLines\":[{\"ItemCode\":\"A00001\",\"Quantity\":3,\"UnitPrice\":450", body);
+        Assert.Contains("\"DocumentLines\":[{\"ItemCode\":\"A00001\",\"Quantity\":3,\"UnitPrice\":450,\"Currency\":\"USD\"}]", body);
     }
 
-    private static readonly QuotationDraft Draft = new("C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m)], "ref abc");
+    private static readonly QuotationDraft Draft = new("C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m, "USD")], "ref abc");
 
     public static TheoryData<string> AmbiguousAnswers => ["timeout", "dropped", "gateway", "garbage"];
 
@@ -274,5 +274,28 @@ public class ServiceLayerClientTests
 
         Assert.Empty(await client.GetAllOpenInvoicesAsync(null));
         Assert.Equal(2, handler.Requests.Count); // login + one page
+    }
+
+    [Fact]
+    public async Task Late_orders_for_the_brief_are_paged_instead_of_capped()
+    {
+        var (client, handler) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : FakeServiceLayerHandler.Json("""{"value":[]}"""));
+
+        await client.GetAllLateSalesOrdersAsync();
+
+        var query = Uri.UnescapeDataString(handler.Requests.Last().RequestUri!.Query);
+        Assert.Contains("DocDueDate lt '2026-10-08'", query);
+        Assert.DoesNotContain("$top", query);
+    }
+
+    [Fact]
+    public async Task Credit_monitoring_includes_customers_with_open_orders_and_no_balance()
+    {
+        var (client, handler) = Create(r => r.Method == HttpMethod.Post ? FakeServiceLayerHandler.Json(LoginOk) : FakeServiceLayerHandler.Json("""{"value":[]}"""));
+
+        await client.GetCustomersWithExposureAsync();
+
+        Assert.Contains("CardType eq 'cCustomer' and (CurrentAccountBalance gt 0 or OpenOrdersBalance gt 0)",
+            Uri.UnescapeDataString(handler.Requests.Last().RequestUri!.Query));
     }
 }

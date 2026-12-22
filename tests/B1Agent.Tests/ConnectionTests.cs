@@ -1,8 +1,18 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using B1Agent.Api;
 using B1Agent.Core.Connections;
+using B1Agent.Core.SapB1;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace B1Agent.Tests;
 
@@ -18,6 +28,16 @@ public class ConnectionTests
     [InlineData("::1", false)]
     [InlineData("fd00::1", false)]
     [InlineData("::ffff:10.0.0.1", false)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("255.255.255.255", false)]
+    [InlineData("198.18.0.1", false)]
+    [InlineData("::", false)]
+    [InlineData("fe80::1", false)]
+    [InlineData("::10.0.0.1", false)]        // deprecated IPv4-compatible
+    [InlineData("64:ff9b::a00:1", false)]    // NAT64 of 10.0.0.1
+    [InlineData("2002:a00:1::", false)]      // 6to4 of 10.0.0.1
+    [InlineData("2001:0:a00:1::", false)]    // Teredo
+    [InlineData("172.32.0.1", true)]
     [InlineData("8.8.8.8", true)]
     [InlineData("200.147.3.157", true)]
     [InlineData("2606:4700:4700::1111", true)]
@@ -75,5 +95,132 @@ public class ConnectionTests
         Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // ---------------------------------------------------------------- lifetime of visitor connections
+
+    private static readonly ConnectRequest Request = new("https://b1.example.com:50000", "SBODEMOUS", "manager", "secret");
+
+    private static FakeServiceLayerHandler ServiceLayer(Task? loginGate = null) => new(r =>
+    {
+        if (r.RequestUri!.AbsolutePath.EndsWith("/Login")) loginGate?.Wait(TimeSpan.FromSeconds(10));
+        return FakeServiceLayerHandler.Json("""{"value":[]}""");
+    });
+
+    private static int Logouts(FakeServiceLayerHandler handler) => handler.Requests.Count(r => r.RequestUri!.AbsolutePath.EndsWith("/Logout"));
+
+    private static ServiceLayerConnections Connections(FakeTimeProvider time, Func<HttpMessageHandler> handler, int max = 50) =>
+        new(Options.Create(new ConnectionOptions { IdleMinutes = 30, MaxConnections = max }), Options.Create(new SapB1Options()), time, NullLoggerFactory.Instance)
+        {
+            HttpClientFactory = settings => new HttpClient(handler()) { BaseAddress = new Uri(settings.BaseUrl!) }
+        };
+
+    [Fact]
+    public async Task An_idle_connection_is_logged_out_even_if_nobody_else_connects()
+    {
+        var time = new FakeTimeProvider(Demo.Now);
+        var sap = ServiceLayer();
+        await using var connections = Connections(time, () => sap);
+        await connections.ConnectAsync("browser-1", Request);
+
+        time.Advance(TimeSpan.FromMinutes(20));
+        Assert.NotNull(connections.Get("browser-1")); // using it restarts the idle period
+        time.Advance(TimeSpan.FromMinutes(20));
+        Assert.Equal(0, Logouts(sap));
+
+        time.Advance(TimeSpan.FromMinutes(12));
+
+        Assert.Equal(1, Logouts(sap));
+        Assert.Null(connections.Get("browser-1"));
+    }
+
+    [Fact]
+    public async Task Two_simultaneous_connects_from_one_browser_leave_one_session_open()
+    {
+        var gate = new TaskCompletionSource();
+        var handlers = new ConcurrentBag<FakeServiceLayerHandler>();
+        await using var connections = Connections(new FakeTimeProvider(Demo.Now), () =>
+        {
+            var handler = ServiceLayer(gate.Task);
+            handlers.Add(handler);
+            return handler;
+        });
+
+        var attempts = Enumerable.Range(0, 2).Select(_ => Task.Run(() => connections.ConnectAsync("browser-1", Request))).ToArray();
+        SpinWait.SpinUntil(() => handlers.Count == 2, TimeSpan.FromSeconds(5));
+        gate.SetResult();
+        await Task.WhenAll(attempts);
+
+        Assert.Equal(2, handlers.Count);
+        Assert.Equal(1, handlers.Sum(Logouts));
+    }
+
+    [Fact]
+    public async Task Simultaneous_connects_cannot_exceed_the_connection_limit()
+    {
+        var gate = new TaskCompletionSource();
+        var started = 0;
+        await using var connections = Connections(new FakeTimeProvider(Demo.Now), () =>
+        {
+            Interlocked.Increment(ref started);
+            return ServiceLayer(gate.Task);
+        }, max: 1);
+
+        var attempts = Enumerable.Range(0, 2).Select(i => Task.Run(() => connections.ConnectAsync($"browser-{i}", Request))).ToArray();
+        SpinWait.SpinUntil(() => Volatile.Read(ref started) == 2, TimeSpan.FromSeconds(5));
+        gate.SetResult();
+        await ((Task)Task.WhenAll(attempts)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+        Assert.Single(attempts, a => a.IsCompletedSuccessfully);
+        Assert.IsType<ConnectionException>(Assert.Single(attempts, a => a.IsFaulted).Exception!.InnerException);
+    }
+
+    // ---------------------------------------------------------------- rate limiting
+
+    [Theory]
+    [InlineData("127.0.0.1", HttpStatusCode.BadRequest)]            // cloudflared: every visitor has their own limit
+    [InlineData("203.0.113.9", HttpStatusCode.TooManyRequests)]     // a direct caller cannot invent addresses
+    public async Task The_visitor_address_header_is_believed_only_from_the_local_tunnel(string peer, HttpStatusCode expected)
+    {
+        await using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("RateLimits:ConnectPerMinute", "1");
+            b.ConfigureTestServices(s => s.AddSingleton<IStartupFilter>(new PeerAddress(IPAddress.Parse(peer))));
+        });
+        var browser = Browser(app);
+
+        var last = HttpStatusCode.OK;
+        foreach (var visitor in new[] { "198.51.100.1", "198.51.100.2" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/connection") { Content = JsonContent.Create(new { baseUrl = "" }) };
+            request.Headers.Add("CF-Connecting-IP", visitor);
+            last = (await browser.SendAsync(request)).StatusCode;
+        }
+
+        Assert.Equal(expected, last);
+    }
+
+    [Fact]
+    public void An_IPv6_visitor_cannot_get_a_new_limit_by_changing_address_within_their_network()
+    {
+        static string Of(string address) => ClientAddress.PartitionOf(IPAddress.Parse(address));
+
+        Assert.Equal(Of("2606:4700:1:2::1"), Of("2606:4700:1:2:ffff::9"));
+        Assert.NotEqual(Of("2606:4700:1:2::1"), Of("2606:4700:1:3::1"));
+        Assert.Equal("8.8.8.8", Of("::ffff:8.8.8.8"));
+    }
+
+    /// <summary>TestServer has no sockets, so this sets the address the connection appears to come from.</summary>
+    private sealed class PeerAddress(IPAddress address) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, following) =>
+            {
+                context.Connection.RemoteIpAddress = address;
+                return following(context);
+            });
+            next(app);
+        };
     }
 }

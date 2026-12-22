@@ -24,11 +24,11 @@ var limits = builder.Configuration.GetSection("RateLimits");
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    o.AddPolicy("chat", ctx => RateLimitPartition.GetFixedWindowLimiter(ClientAddress.Of(ctx), _ => new FixedWindowRateLimiterOptions
+    o.AddPolicy("chat", ctx => RateLimitPartition.GetFixedWindowLimiter(ClientAddress.PartitionOf(ctx.Connection.RemoteIpAddress), _ => new FixedWindowRateLimiterOptions
     {
         PermitLimit = limits.GetValue("ChatPerMinute", 15), Window = TimeSpan.FromMinutes(1)
     }));
-    o.AddPolicy("connect", ctx => RateLimitPartition.GetFixedWindowLimiter(ClientAddress.Of(ctx), _ => new FixedWindowRateLimiterOptions
+    o.AddPolicy("connect", ctx => RateLimitPartition.GetFixedWindowLimiter(ClientAddress.PartitionOf(ctx.Connection.RemoteIpAddress), _ => new FixedWindowRateLimiterOptions
     {
         PermitLimit = limits.GetValue("ConnectPerMinute", 5), Window = TimeSpan.FromMinutes(1)
     }));
@@ -37,6 +37,7 @@ builder.Services.AddRateLimiter(o =>
 var app = builder.Build();
 
 app.UseExceptionHandler();
+app.UseForwardedHeaders(ClientAddress.TunnelHeaders);
 app.Use(CookieSessionKey.Middleware);
 app.UseRateLimiter();
 app.UseDefaultFiles();

@@ -39,12 +39,10 @@ public sealed class ConnectionException(string message) : Exception(message);
 /// Customer Service Layer connections, one per browser session. Credentials live only inside the
 /// <see cref="ServiceLayerClient"/> in memory; they are never persisted, logged or sent back to the browser.
 /// </summary>
-public sealed class ServiceLayerConnections(
-    IOptions<ConnectionOptions> options,
-    IOptions<SapB1Options> defaults,
-    TimeProvider time,
-    ILoggerFactory loggers) : IAsyncDisposable
+public sealed class ServiceLayerConnections : IAsyncDisposable
 {
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(1);
+
     private sealed class Entry(ServiceLayerClient client, ConnectionInfo info, DateTimeOffset now)
     {
         public ServiceLayerClient Client { get; } = client;
@@ -53,16 +51,37 @@ public sealed class ServiceLayerConnections(
     }
 
     private readonly ConcurrentDictionary<string, Entry> _bySession = new();
-    private readonly ILogger _logger = loggers.CreateLogger<ServiceLayerConnections>();
+    private readonly Lock _gate = new();
+    private readonly ConnectionOptions _options;
+    private readonly SapB1Options _defaults;
+    private readonly TimeProvider _time;
+    private readonly ILoggerFactory _loggers;
+    private readonly ILogger _logger;
+    private readonly ITimer _sweeper;
 
-    public bool Enabled => options.Value.Enabled;
+    public ServiceLayerConnections(IOptions<ConnectionOptions> options, IOptions<SapB1Options> defaults, TimeProvider time, ILoggerFactory loggers)
+    {
+        _options = options.Value;
+        _defaults = defaults.Value;
+        _time = time;
+        _loggers = loggers;
+        _logger = loggers.CreateLogger<ServiceLayerConnections>();
+        HttpClientFactory = settings => CreateHttpClient(settings, _options.AllowPrivateNetworks);
+
+        // On a timer, so that idle credentials leave memory and the B1 licence is freed even if nobody else connects.
+        _sweeper = time.CreateTimer(_ => _ = SweepAsync(), null, SweepInterval, SweepInterval);
+    }
+
+    /// <summary>Replaced by tests, which have no Service Layer to connect to.</summary>
+    internal Func<SapB1Options, HttpClient> HttpClientFactory { get; init; }
+
+    public bool Enabled => _options.Enabled;
 
     public async Task<ConnectionInfo> ConnectAsync(string sessionKey, ConnectRequest request, CancellationToken ct = default)
     {
         if (!Enabled) throw new ConnectionException("Connecting your own Service Layer is disabled on this server.");
         await SweepAsync();
-        if (_bySession.Count >= options.Value.MaxConnections && !_bySession.ContainsKey(sessionKey))
-            throw new ConnectionException("This server has too many open connections right now. Try again in a few minutes.");
+        if (IsFullFor(sessionKey)) throw TooManyConnections();
 
         var baseUri = NormaliseBaseUrl(request.BaseUrl);
         if (string.IsNullOrWhiteSpace(request.CompanyDB) || string.IsNullOrWhiteSpace(request.UserName) || string.IsNullOrEmpty(request.Password))
@@ -76,12 +95,12 @@ public sealed class ServiceLayerConnections(
             UserName = request.UserName.Trim(),
             Password = request.Password,
             AllowUntrustedCertificate = request.AllowUntrustedCertificate,
-            MaxRows = defaults.Value.MaxRows,
-            MaxScanRows = defaults.Value.MaxScanRows
+            MaxRows = _defaults.MaxRows,
+            MaxScanRows = _defaults.MaxScanRows
         };
 
-        var client = new ServiceLayerClient(CreateHttpClient(settings, options.Value.AllowPrivateNetworks), Options.Create(settings),
-            time, loggers.CreateLogger<ServiceLayerClient>(), ownsHttpClient: true);
+        var client = new ServiceLayerClient(HttpClientFactory(settings), Options.Create(settings),
+            _time, _loggers.CreateLogger<ServiceLayerClient>(), ownsHttpClient: true);
         try
         {
             await client.TestConnectionAsync(ct);
@@ -92,9 +111,26 @@ public sealed class ServiceLayerConnections(
             throw new ConnectionException(Describe(ex, baseUri));
         }
 
-        var info = new ConnectionInfo(Guid.NewGuid().ToString("N")[..12], baseUri.Authority, settings.CompanyDB, request.AllowWrites, time.GetUtcNow());
-        var previous = _bySession.TryGetValue(sessionKey, out var old) ? old : null;
-        _bySession[sessionKey] = new Entry(client, info, time.GetUtcNow());
+        var info = new ConnectionInfo(Guid.NewGuid().ToString("N")[..12], baseUri.Authority, settings.CompanyDB, request.AllowWrites, _time.GetUtcNow());
+
+        // Logging in took a while, so another attempt from this browser, or many from others, may have finished meanwhile.
+        // Whichever client is left out has to be disposed, or its B1 session would stay open.
+        bool full;
+        Entry? previous = null;
+        lock (_gate)
+        {
+            full = IsFullFor(sessionKey);
+            if (!full)
+            {
+                _bySession.TryGetValue(sessionKey, out previous);
+                _bySession[sessionKey] = new Entry(client, info, _time.GetUtcNow());
+            }
+        }
+        if (full)
+        {
+            await client.DisposeAsync();
+            throw TooManyConnections();
+        }
         if (previous is not null) await previous.Client.DisposeAsync();
 
         _logger.LogInformation("Session connected to Service Layer {Host} company {CompanyDB} (writes {Writes})",
@@ -107,7 +143,7 @@ public sealed class ServiceLayerConnections(
     {
         if (sessionKey is null || !_bySession.TryGetValue(sessionKey, out var entry)) return null;
         if (IsIdle(entry)) return null;
-        entry.LastUsed = time.GetUtcNow();
+        entry.LastUsed = _time.GetUtcNow();
         return (entry.Client, entry.Info);
     }
 
@@ -119,15 +155,21 @@ public sealed class ServiceLayerConnections(
 
     public async ValueTask DisposeAsync()
     {
+        await _sweeper.DisposeAsync();
         foreach (var key in _bySession.Keys) await DisconnectAsync(key);
     }
 
-    private bool IsIdle(Entry entry) => time.GetUtcNow() - entry.LastUsed > TimeSpan.FromMinutes(options.Value.IdleMinutes);
+    private bool IsIdle(Entry entry) => _time.GetUtcNow() - entry.LastUsed > TimeSpan.FromMinutes(_options.IdleMinutes);
+
+    private bool IsFullFor(string sessionKey) => _bySession.Count >= _options.MaxConnections && !_bySession.ContainsKey(sessionKey);
+
+    private static ConnectionException TooManyConnections() =>
+        new("This server has too many open connections right now. Try again in a few minutes.");
 
     private async Task SweepAsync()
     {
         foreach (var (key, entry) in _bySession)
-            if (IsIdle(entry) && _bySession.TryRemove(key, out _))
+            if (IsIdle(entry) && _bySession.TryRemove(KeyValuePair.Create(key, entry))) // not a newer connection of the same session
                 await entry.Client.DisposeAsync();
     }
 

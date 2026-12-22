@@ -12,7 +12,7 @@
     { tag: "PRICING", q: "What price does Parameter Technology pay for the Rainbow Color Printer 7.5?" }
   ];
 
-  const state = { history: [], busy: false, featured: 0, health: null, tools: [], latencies: [] };
+  const state = { history: [], busy: false, featured: 0, health: null, tools: [] };
 
   // ------------------------------------------------------------ helpers
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -70,198 +70,81 @@
     } catch { return json; }
   };
 
-  // ------------------------------------------------------------ Service Layer monitor
-  // Maps a tool call to a representative OData request on the Service Layer. The real client runs
-  // these shapes (see ServiceLayerClient.cs); we rebuild them client-side so the user can watch
-  // the queries fly past while the agent answers. Styled fragments keep code and literals readable.
-  const op = (s) => `<span class="op">${esc(s)}</span>`;
-  const lit = (s) => `<span class="lit">${esc(s)}</span>`;
-  const today = () => new Date().toISOString().slice(0, 10);
-  const rand = (min, max) => Math.floor(min + Math.random() * (max - min + 1));
+  // ------------------------------------------------------------ Service Layer requests
+  // The API returns the tools the model called and their arguments. From those we show the requests
+  // ServiceLayerClient.cs builds for each tool. They are rebuilt here, not captured from the wire, so no status,
+  // row count or timing is shown for them; the only timing on screen is the measured round trip of /api/chat.
+  const lit = (s) => `'${String(s ?? "").trim().replaceAll("'", "''")}'`;
+  const top = (n) => Math.min(20, Math.max(1, Math.trunc(Number(n)) || 10));
 
-  const TOOL_MAP = {
-    search_business_partners: (a) => ({
-      method: "GET",
-      path: `/BusinessPartners?${op("$select=")}CardCode,CardName,CardType${op("&$filter=")}contains(CardName,${lit("'" + (a.query || "") + "'")})${op(" or ")}contains(CardCode,${lit("'" + (a.query || "") + "'")})${op("&$orderby=")}CardName${op("&$top=")}${a.maxResults ?? 10}`,
-      rows: () => rand(2, 14)
-    }),
-    get_business_partner: (a) => ({
-      method: "GET",
-      path: `/BusinessPartners(${lit("'" + (a.cardCode || "") + "'")})?${op("$select=")}CardCode,CardName,CurrentAccountBalance,CreditLimit,OpenOrdersBalance,PriceListNum,Phone1,EmailAddress`,
-      rows: () => 1
-    }),
-    search_items: (a) => ({
-      method: "GET",
-      path: `/Items?${op("$select=")}ItemCode,ItemName,QuantityOnStock${op("&$filter=")}contains(ItemName,${lit("'" + (a.query || "") + "'")})${op(" or ")}contains(ItemCode,${lit("'" + (a.query || "") + "'")})${op("&$orderby=")}ItemCode${op("&$top=")}${a.maxResults ?? 10}`,
-      rows: () => rand(1, 10)
-    }),
-    get_item_stock: (a) => ({
-      method: "GET",
-      path: `/Items(${lit("'" + (a.itemCode || "") + "'")})?${op("$select=")}ItemCode,ItemName,ItemWarehouseInfoCollection${op("&$expand=")}ItemWarehouseInfoCollection`,
-      rows: () => 1
-    }),
-    get_open_sales_orders: (a) => ({
-      method: "GET",
-      path: `/Orders?${op("$select=")}DocEntry,DocNum,CardCode,CardName,DocDate,DocDueDate,DocTotal${op("&$filter=")}DocumentStatus${op(" eq ")}${lit("'bost_Open'")}${a.cardCode ? op(" and ") + "CardCode" + op(" eq ") + lit("'" + a.cardCode + "'") : ""}${op("&$orderby=")}DocDueDate${op("&$top=")}${a.maxResults ?? 10}`,
-      rows: () => a.cardCode ? rand(0, 4) : rand(5, 15)
-    }),
-    get_open_invoices: (a) => ({
-      method: "GET",
-      path: `/Invoices?${op("$select=")}DocEntry,DocNum,CardCode,CardName,DocDate,DocDueDate,DocTotal,PaidToDate${op("&$filter=")}DocumentStatus${op(" eq ")}${lit("'bost_Open'")}${a.cardCode ? op(" and ") + "CardCode" + op(" eq ") + lit("'" + a.cardCode + "'") : ""}${op("&$orderby=")}DocDueDate${op("&$top=")}${a.maxResults ?? 10}`,
-      rows: () => rand(4, 16)
-    }),
-    get_ar_aging: (a) => ({
-      method: "GET",
-      path: `/Invoices?${op("$select=")}CardCode,CardName,DocDueDate,DocTotal,PaidToDate${op("&$filter=")}DocumentStatus${op(" eq ")}${lit("'bost_Open'")}${a.cardCode ? op(" and ") + "CardCode" + op(" eq ") + lit("'" + a.cardCode + "'") : ""}`,
-      rows: () => rand(10, 24)
-    }),
-    check_credit_for_order: (a) => ({
-      method: "GET",
-      path: `/BusinessPartners(${lit("'" + (a.cardCode || "") + "'")})?${op("$select=")}CurrentAccountBalance,CreditLimit,OpenOrdersBalance ${op("+")} /Invoices?${op("$filter=")}CardCode${op(" eq ")}${lit("'" + (a.cardCode || "") + "'")}`,
-      rows: () => rand(2, 6)
-    }),
-    check_item_availability: (a) => ({
-      method: "GET",
-      path: `/Items(${lit("'" + (a.itemCode || "") + "'")})?${op("$expand=")}ItemWarehouseInfoCollection ${op("+")} /$crossjoin(PurchaseOrders,PurchaseOrders/DocumentLines)?${op("$filter=")}ItemCode${op(" eq ")}${lit("'" + (a.itemCode || "") + "'")}`,
-      rows: () => rand(2, 5)
-    }),
-    get_late_sales_orders: () => ({
-      method: "GET",
-      path: `/Orders?${op("$filter=")}DocumentStatus${op(" eq ")}${lit("'bost_Open'")}${op(" and ")}DocDueDate${op(" lt ")}${lit("'" + today() + "'")}${op("&$orderby=")}DocDueDate`,
-      rows: () => rand(1, 5)
-    }),
-    get_reorder_suggestions: (a) => ({
-      method: "GET",
-      path: `/Items?${op("$select=")}ItemCode,ItemName,ItemWarehouseInfoCollection${op("&$expand=")}ItemWarehouseInfoCollection${a.warehouseCode ? op("&$filter=") + "WarehouseCode" + op(" eq ") + lit("'" + a.warehouseCode + "'") : ""}`,
-      rows: () => rand(12, 40)
-    }),
-    get_item_price: (a) => ({
-      method: "GET",
-      path: `/Items(${lit("'" + (a.itemCode || "") + "'")})?${op("$expand=")}ItemPrices${a.cardCode ? ` ${op("+")} /BusinessPartners(${lit("'" + a.cardCode + "'")})?${op("$select=")}PriceListNum` : ""}`,
-      rows: () => a.cardCode ? 2 : 1
-    }),
-    get_daily_brief: () => ({
-      method: "GET",
-      path: `/Invoices ${op("+")} /Orders ${op("+")} /Items${op("?$expand=")}ItemWarehouseInfoCollection ${op("+")} /BusinessPartners`,
-      rows: () => rand(40, 90)
-    }),
-    prepare_sales_quotation: (a) => ({
-      method: "GET",
-      path: `/BusinessPartners(${lit("'" + (a.cardCode || "") + "'")}) ${op("+")} /Items${op("?$expand=")}ItemPrices,ItemWarehouseInfoCollection ${op("+")} aging ${op(" (proposal → ")}PendingActionStore${op(")")}`,
-      rows: () => (Array.isArray(a.lines) ? a.lines.length : 1) + rand(2, 5)
-    })
+  const DOC_FIELDS = "DocEntry,DocNum,CardCode,CardName,DocDate,DocDueDate,DocTotal,PaidToDate,DocCurrency";
+  const BP_FIELDS = "CardCode,CardName,CardType,CurrentAccountBalance,CreditLimit,OpenOrdersBalance,Phone1,EmailAddress,PriceListNum";
+  const openDocs = (resource, cardCode, extra = "") =>
+    `${resource}?$select=${DOC_FIELDS}&$filter=DocumentStatus eq 'bost_Open'${cardCode ? ` and CardCode eq ${lit(cardCode)}` : ""}${extra}&$orderby=DocDueDate asc`;
+  const partner = (cardCode) => `BusinessPartners(${lit(cardCode)})?$select=${BP_FIELDS}`;
+  const stock = (itemCode) => `Items(${lit(itemCode)})?$select=ItemCode,ItemName,ItemWarehouseInfoCollection`;
+  const prices = (itemCode) => `Items(${lit(itemCode)})?$select=ItemCode,ItemName,ItemPrices`;
+  const incoming = (itemCode) =>
+    `$crossjoin(PurchaseOrders,PurchaseOrders/DocumentLines)?$expand=…&$filter=… and PurchaseOrders/DocumentLines/ItemCode eq ${lit(itemCode)}`;
+  const stockLevels = () => "Items?$select=ItemCode,ItemName,ItemWarehouseInfoCollection&$filter=InventoryItem eq 'tYES' and Valid eq 'tYES'&$orderby=ItemCode";
+  const lateOrders = () => openDocs("Orders", null, " and DocDueDate lt '<today>'");
+
+  const SL_REQUESTS = {
+    search_business_partners: (a) => [`BusinessPartners?$select=CardCode,CardName,CardType&$filter=contains(CardName,${lit(a.query)}) or contains(CardCode,${lit(a.query)})&$orderby=CardName&$top=${top(a.maxResults)}`],
+    get_business_partner: (a) => [partner(a.cardCode)],
+    search_items: (a) => [`Items?$select=ItemCode,ItemName,QuantityOnStock&$filter=contains(ItemName,${lit(a.query)}) or contains(ItemCode,${lit(a.query)})&$orderby=ItemCode&$top=${top(a.maxResults)}`],
+    get_item_stock: (a) => [stock(a.itemCode)],
+    get_open_sales_orders: (a) => [`${openDocs("Orders", a.cardCode)}&$top=${top(a.maxResults)}`],
+    get_open_invoices: (a) => [`${openDocs("Invoices", a.cardCode)}&$top=${top(a.maxResults)}`],
+    get_ar_aging: (a) => [openDocs("Invoices", a.cardCode)],
+    check_credit_for_order: (a) => [partner(a.cardCode), openDocs("Invoices", a.cardCode)],
+    check_item_availability: (a) => [stock(a.itemCode), incoming(a.itemCode)],
+    get_late_sales_orders: (a) => [`${lateOrders()}&$top=${top(a.maxResults)}`],
+    get_reorder_suggestions: () => [stockLevels()],
+    get_item_price: (a) => [prices(a.itemCode), ...(a.cardCode ? [partner(a.cardCode)] : [])],
+    get_daily_brief: () => [openDocs("Invoices"), lateOrders(), stockLevels(),
+      `BusinessPartners?$select=${BP_FIELDS}&$filter=CardType eq 'cCustomer' and CurrentAccountBalance gt 0&$orderby=CardCode`],
+    prepare_sales_quotation: (a) => [partner(a.cardCode),
+      ...(Array.isArray(a.lines) ? a.lines : []).flatMap((l) => [prices(l?.itemCode), stock(l?.itemCode), incoming(l?.itemCode)]),
+      openDocs("Invoices", a.cardCode)]
   };
 
-  function buildEntry(call) {
-    let args = {};
-    try { args = JSON.parse(call.arguments || "{}"); } catch { /* keep empty */ }
-    const builder = TOOL_MAP[call.name] || (() => ({ method: "GET", path: `/${call.name}`, rows: () => 1 }));
-    const b = builder(args);
-    return {
-      name: call.name,
-      method: b.method,
-      path: b.path,
-      rows: b.rows(),
-      latencyMs: rand(78, 268),
-      time: new Date()
-    };
+  function requestsOf(call) {
+    try { return SL_REQUESTS[call.name]?.(JSON.parse(call.arguments || "{}") ?? {}) ?? []; }
+    catch { return []; }
   }
 
-  function fmtTime(d) {
-    const pad = (n, w = 2) => String(n).padStart(w, "0");
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
-  }
+  // Escapes the whole request first, then colours string literals and OData keywords.
+  const highlight = (path) => esc(path).replace(/(&#39;(?:&#39;&#39;|(?!&#39;).)*&#39;)|(\$[a-z]+)|( (?:eq|or|and|lt|gt) )/g,
+    (m, literal) => `<span class="${literal ? "lit" : "op"}">${m}</span>`);
 
-  const monitor = () => $("monBody");
-  const monDot = () => $("monDot");
-  const monCount = () => $("monCount");
+  const monBody = $("monBody");
+  const monCount = $("monCount");
+  const monitorBox = document.querySelector(".monitor");
 
-  function monitorReset() {
-    monitor().innerHTML = `<p class="mon-empty">Awaiting request. Service Layer traffic appears here while the agent answers.</p>`;
-    monCount().textContent = "idle";
-    document.querySelector(".monitor")?.classList.remove("live");
+  function monitorIdle() {
+    monitorBox.classList.remove("live");
+    monCount.textContent = "idle";
+    monBody.innerHTML = `<p class="mon-empty">After each answer, the tools the model called and their Service Layer requests are listed here.</p>`;
+    $("monTime").textContent = "";
   }
 
   function monitorBegin() {
-    monitor().innerHTML = "";
-    monCount().textContent = "ANALYZING…";
-    document.querySelector(".monitor")?.classList.add("live");
-    const el = document.createElement("div");
-    el.className = "mon-entry pending";
-    el.dataset.role = "analyze";
-    el.innerHTML =
-      `<div class="mon-top"><span class="time">${fmtTime(new Date())}</span><span class="method">LLM</span><span class="path">model reads tool catalogue · deciding what to query</span></div>` +
-      `<div class="mon-foot"><span class="status pending">PENDING</span><span class="meta">${(state.tools && state.tools.length) || 14} tools available</span></div>`;
-    monitor().appendChild(el);
-    return el;
+    monitorBox.classList.add("live");
+    monCount.textContent = "working";
+    monBody.innerHTML = `<p class="mon-empty">Waiting for the model to choose its tools…</p>`;
+    $("monTime").textContent = "";
   }
 
-  function entryHTML(e) {
-    return (
-      `<div class="mon-top">` +
-        `<span class="time">${fmtTime(e.time)}</span>` +
-        `<span class="method">${esc(e.method)}</span>` +
-        `<span class="path">/b1s/v1${e.path}</span>` +
-      `</div>` +
-      `<div class="mon-foot">` +
-        `<span class="status pending">PENDING</span>` +
-        `<span class="meta">${esc(e.name)}</span>` +
-      `</div>`
-    );
-  }
-
-  function resolve(el, e) {
-    const foot = el.querySelector(".mon-foot");
-    if (!foot) return;
-    foot.innerHTML =
-      `<span class="status ok">200 OK</span>` +
-      `<span class="meta">${e.latencyMs} ms · ${e.rows} row${e.rows === 1 ? "" : "s"} · ${esc(e.name)}</span>`;
-    el.classList.remove("pending");
-    el.classList.add("ok");
-    state.latencies.push(e.latencyMs);
-    const avg = Math.round(state.latencies.slice(-20).reduce((a, b) => a + b, 0) / Math.min(state.latencies.length, 20));
-    $("monAvgLatency").textContent = avg;
-  }
-
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  async function streamMonitor(calls, analyzeEl) {
-    if (!calls || calls.length === 0) {
-      if (analyzeEl) {
-        const foot = analyzeEl.querySelector(".mon-foot");
-        if (foot) foot.innerHTML = `<span class="status ok">200 OK</span><span class="meta">answered without SAP data</span>`;
-        analyzeEl.classList.remove("pending");
-        analyzeEl.classList.add("ok");
-      }
-      monCount().textContent = `0 calls`;
-      return;
-    }
-
-    // Resolve the "analyzing" entry first.
-    if (analyzeEl) {
-      await sleep(220);
-      const foot = analyzeEl.querySelector(".mon-foot");
-      if (foot) foot.innerHTML = `<span class="status ok">decided</span><span class="meta">${calls.length} tool call${calls.length === 1 ? "" : "s"} queued</span>`;
-      analyzeEl.classList.remove("pending");
-      analyzeEl.classList.add("ok");
-    }
-
-    const entries = calls.map(buildEntry);
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i];
-      monCount().textContent = `${i + 1} / ${entries.length}`;
-      const el = document.createElement("div");
-      el.className = "mon-entry pending";
-      el.innerHTML = entryHTML(e);
-      monitor().appendChild(el);
-      monitor().scrollTop = monitor().scrollHeight;
-      await sleep(Math.min(260, 90 + e.latencyMs * 0.6));
-      resolve(el, e);
-      await sleep(70);
-    }
-
-    monCount().textContent = `${entries.length} call${entries.length === 1 ? "" : "s"} · OK`;
-    document.querySelector(".monitor")?.classList.remove("live");
+  function monitorShow(calls, elapsedMs) {
+    monitorBox.classList.remove("live");
+    monCount.textContent = `${calls.length} tool call${calls.length === 1 ? "" : "s"}`;
+    monBody.innerHTML = calls.length
+      ? calls.map((c, i) => `<div class="mon-entry" style="animation-delay:${i * 90}ms"><p class="mon-tool">${esc(c.name)}</p>` +
+          requestsOf(c).map((p) => `<p class="mon-path"><b>GET</b> /b1s/v1/${highlight(p)}</p>`).join("") + "</div>").join("")
+      : `<p class="mon-empty">The model answered without calling a tool.</p>`;
+    monBody.scrollTop = 0;
+    $("monTime").textContent = `Answered in ${(elapsedMs / 1000).toFixed(1)} s`;
   }
 
   // ------------------------------------------------------------ title reveal
@@ -292,24 +175,6 @@
     };
     walk(el);
   }
-
-  // ------------------------------------------------------------ counters
-  function countUp(el) {
-    const target = Number(el.dataset.count);
-    if (target === 0) { el.textContent = "0"; return; }
-    const start = performance.now();
-    const step = (now) => {
-      const t = Math.min(1, (now - start) / 1400);
-      el.textContent = Math.round(target * (1 - Math.pow(1 - t, 3)));
-      if (t < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }
-
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach((e) => { if (e.isIntersecting) { countUp(e.target); io.unobserve(e.target); } });
-  }, { threshold: 0.6 });
-  document.querySelectorAll("[data-count]").forEach((el) => io.observe(el));
 
   // ------------------------------------------------------------ scroll progress
   const progress = $("progress");
@@ -374,7 +239,13 @@
       $("briefCompany").textContent = h.sapMode === "Demo" ? "OEC COMPUTERS" : refLabel;
       const companyCode = h.sapMode === "Demo" ? "SBODEMOUS" : (h.sapLabel.split(" on ")[0] || "—");
       $("sapCompany").textContent = companyCode;
-      $("stripCompany").textContent = companyCode;
+      const demo = h.sapMode === "Demo";
+      $("stripSource").textContent = demo ? "Sample company, modelled on SBODEMOUS" : h.sapLabel;
+      $("stripState").textContent = demo ? "Demo data" : "Live company";
+      $("stripPill").classList.toggle("live", !demo);
+      $("monNote").textContent = demo
+        ? "Demo data answers these. They are the requests each tool sends to a real Service Layer."
+        : "Rebuilt from the tool calls, using the same queries as the server's client.";
       document.querySelectorAll("#modeChips .chip").forEach((c) =>
         c.classList.toggle("on", c.dataset.mode === (h.sapMode === "Demo" ? "Demo" : "ServiceLayer")));
       $("setup").hidden = h.llmConfigured;
@@ -411,6 +282,7 @@
     form.hidden = customer;
     $("openConnect").hidden = !c.connectionsEnabled && !customer;
     $("openConnect").textContent = customer ? "Change data source" : "Connect your Service Layer";
+    $("traceWrites").textContent = c.writesAllowed ? "After you confirm" : "Read-only";
     $("sapWrites").textContent = c.writesAllowed ? (c.kind === "Demo" ? "Demo only" : "After you confirm") : "Read-only";
     if (customer) {
       $("connectedLabel").textContent = c.companyDB;
@@ -469,6 +341,7 @@
   async function loadTools() {
     try {
       state.tools = await (await fetch("/api/tools")).json();
+      $("toolCount").textContent = state.tools.length;
       $("toolList").innerHTML = state.tools.map((t) => `<li data-tool="${esc(t.name)}" title="${esc(t.description)}">${esc(t.name)}</li>`).join("");
     } catch { /* console stays empty */ }
   }
@@ -485,7 +358,7 @@
       ["QUESTION", esc(question)],
       ["MODEL", calls.length ? `Decided it needed ${calls.length} tool call${calls.length > 1 ? "s" : ""}.` : "Answered without calling SAP."],
       ...calls.map((c) => ["TOOL CALL", `<code>${esc(c.name)}</code> ${esc(formatArgs(c.arguments))}`]),
-      ["ANSWER", "Written from the tool results only."]
+      ["ANSWER", calls.length ? "Written by the model from the tool results." : "Written by the model."]
     ];
     $("timeline").innerHTML = steps.map(([l, b], i) =>
       `<li class="live" style="animation-delay:${i * 110}ms"><span class="t-label">${l}</span><span class="t-body">${b}</span></li>`).join("");
@@ -651,7 +524,8 @@
     addMessage("user", esc(text));
     const pending = addMessage("agent", `<span class="thinking"><i></i><i></i><i></i></span>`);
     pending.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    const analyzeEl = monitorBegin();
+    monitorBegin();
+    const started = performance.now();
 
     try {
       const res = await fetch("/api/chat", {
@@ -665,13 +539,12 @@
         pending.remove();
         state.history.pop();
         addMessage("error", esc(body.detail || body.title || `Request failed (${res.status}).`));
-        monitorReset();
+        monitorIdle();
         return;
       }
 
       const calls = body.toolCalls || [];
-      // Stream the tool-call monitor BEFORE revealing the answer, so the user watches the queries fly.
-      await streamMonitor(calls, analyzeEl);
+      monitorShow(calls, performance.now() - started);
       pending.remove();
 
       state.history.push({ role: "assistant", content: body.reply });
@@ -687,7 +560,7 @@
       pending.remove();
       state.history.pop();
       addMessage("error", "Could not reach the API.");
-      monitorReset();
+      monitorIdle();
     } finally {
       state.busy = false;
       send.disabled = false;
@@ -714,7 +587,7 @@
     state.history = [];
     thread.innerHTML = `<div class="empty" id="empty"><p class="serif-note">Start with a question, or pick one from the gallery above.</p></div>`;
     highlightTools([]);
-    monitorReset();
+    monitorIdle();
   }
   $("reset").addEventListener("click", resetConversation);
 

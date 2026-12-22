@@ -107,13 +107,15 @@ code { font-family: var(--mono); font-size: .88em; }
 .arrow.left { left: 18px; } .arrow.right { right: 18px; }
 .counter { position: absolute; right: 20px; bottom: 18px; background: rgba(10, 10, 10, .85); border: 1px solid var(--line-dark); padding: 7px 12px; font-size: 12px; letter-spacing: .14em; color: var(--gold); }
 
-.strip { display: flex; gap: 10px; padding: 12px 12px 16px; overflow-x: auto; scrollbar-color: var(--bronze-2) #1b1814; background: #0c0b0a; }
+.strip { list-style: none; margin: 0; display: flex; gap: 10px; padding: 12px 12px 16px; overflow-x: auto; scrollbar-color: var(--bronze-2) #1b1814; background: #0c0b0a; }
 .strip::-webkit-scrollbar { height: 8px; } .strip::-webkit-scrollbar-thumb { background: var(--bronze-2); border-radius: 8px; } .strip::-webkit-scrollbar-track { background: #1b1814; }
-.thumb { flex: 0 0 220px; text-align: left; background: linear-gradient(160deg, #1d1914, #12100d); border: 1px solid rgba(226, 197, 138, .12); color: var(--cream); padding: 14px 14px 16px; cursor: pointer; transition: border-color .25s, transform .25s; font: inherit; }
+.strip li { flex: 0 0 220px; display: flex; }
+.thumb { width: 100%; display: flex; flex-direction: column; text-align: left; background: linear-gradient(160deg, #1d1914, #12100d); border: 1px solid rgba(226, 197, 138, .12); color: var(--cream); padding: 14px 14px 16px; cursor: pointer; transition: border-color .25s, transform .25s; font: inherit; }
 .thumb:hover { transform: translateY(-2px); border-color: rgba(226, 197, 138, .45); }
 .thumb.active { border-color: var(--gold); box-shadow: inset 0 0 0 1px rgba(226, 197, 138, .4); }
 .thumb .eyebrow { font-size: 10px; margin-bottom: 8px; }
-.thumb p { margin: 0; font-size: 13px; line-height: 1.45; color: rgba(250, 245, 238, .85); }
+.thumb span { display: block; }
+.thumb > span:last-child { font-size: 13px; line-height: 1.45; color: rgba(250, 245, 238, .85); }
 
 /* ---------------------------------------------------------------- buttons */
 button { font: inherit; }
@@ -181,9 +183,18 @@ button { font: inherit; }
 .msg.agent .body td { border-bottom: 1px solid #f1ebe1; padding: 8px 12px 8px 0; white-space: nowrap; }
 .msg.agent .body code { background: #f6efe4; padding: 1px 6px; border-radius: 4px; }
 .msg.error .body { border: 1px solid #e3b7a8; background: #fdf3ef; color: #8a2f17; padding: 16px 18px; font-size: 14px; }
+.msg.notice .body { border: 1px solid var(--line); background: #fbf7f0; padding: 18px 20px; font-size: 15px; line-height: 1.6; }
+.msg.notice .body p, .msg.error .body p { margin: 0 0 12px; }
+.source-note { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; }
+.suggestions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.btn-line { cursor: pointer; background: transparent; color: inherit; border: 1px solid currentColor; border-radius: 10px; padding: 10px 14px; min-height: 44px; font: 500 14px/1.4 var(--sans); text-align: left; }
+.btn-line:hover { background: rgba(124, 94, 64, .08); }
+.btn-line:disabled { opacity: .5; cursor: default; }
+.proposal-done .btn-line { display: block; margin-top: 12px; }
 .calls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .call { font: 12px var(--mono); border: 1px solid rgba(124, 94, 64, .35); color: var(--bronze); background: #fbf7f0; padding: 5px 10px; border-radius: 999px; }
 .call b { font-weight: 600; color: #4a3826; }
+.thinking-text { margin-left: 12px; color: var(--muted); font-size: 14px; }
 .thinking { display: inline-flex; gap: 6px; padding: 6px 0; }
 .thinking i { width: 7px; height: 7px; border-radius: 50%; background: var(--bronze-2); animation: blink 1.2s infinite both; }
 .thinking i:nth-child(2) { animation-delay: .15s; } .thinking i:nth-child(3) { animation-delay: .3s; }
@@ -307,7 +318,7 @@ button { font: inherit; }
 .proposal { background: linear-gradient(180deg, #151310, #0a0a0a); color: var(--cream); margin-top: 14px; padding: 22px 22px 20px; position: relative; animation: fadeUp .5s ease both; }
 .proposal::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--gold-line); }
 .proposal-head { display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap; align-items: start; }
-.proposal h4 { font: 400 22px var(--display); margin: 2px 0 2px; }
+.proposal h3 { font: 400 22px var(--display); margin: 2px 0 2px; }
 .proposal .sub { font-size: 12px; color: rgba(250, 245, 238, .6); letter-spacing: .04em; }
 .verdict { font: 700 10px var(--sans); letter-spacing: .2em; padding: 6px 12px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
 .verdict.Approve { color: var(--mint); border-color: rgba(59, 191, 138, .5); }
@@ -333,8 +344,7 @@ button { font: inherit; }
 .proposal-foot { margin: 12px 0 0; font-size: 11.5px; color: rgba(250, 245, 238, .5); }
 .proposal-done { margin-top: 16px; border: 1px solid rgba(59, 191, 138, .4); background: rgba(59, 191, 138, .08); color: var(--mint-soft); padding: 12px 14px; font-size: 14px; }
 .proposal-done.err { border-color: rgba(240, 138, 108, .5); background: rgba(240, 138, 108, .08); color: #f5b19c; }
-.proposal-done strong { color: #fff; }
-.proposal.closed { opacity: .82; }
+.proposal.closed table, .proposal.closed .proposal-total { opacity: .8; }
 
 
 /* ---------------------------------------------------------------- connect drawer */
@@ -395,6 +405,16 @@ button { font: inherit; }
   .stats > div:nth-child(3), .stats > div:nth-child(4) { border-top: 1px solid var(--line); }
   .stats > div:nth-child(3) { border-left: 0; }
   .sap-brand { display: none; }
+  /* Quotation lines as two-row cards, so quantity, price and total are visible without scrolling sideways. */
+  .proposal thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .proposal table, .proposal tbody { display: block; }
+  .proposal tr { display: grid; grid-template-columns: auto auto 1fr; gap: 6px 8px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid rgba(226, 197, 138, .14); }
+  .proposal td { padding: 0; border: 0; white-space: normal; }
+  .proposal .p-item { grid-column: 1 / -1; }
+  .proposal .p-qty::after { content: " ×"; }
+  .proposal .p-total { font-weight: 600; }
+  .proposal .p-stock { grid-column: 1 / -1; }
+  .proposal-actions .btn-green, .proposal-actions .btn-outline { flex-basis: 100%; }
   .aging-legend { grid-template-columns: 1fr 1fr; }
   .drawer { padding: 30px 18px 24px; }
   .drawer .two { grid-template-columns: 1fr; }

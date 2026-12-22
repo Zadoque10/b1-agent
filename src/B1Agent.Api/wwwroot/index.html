@@ -54,7 +54,7 @@
     <button class="arrow right" id="next" aria-label="Next question">&rarr;</button>
     <span class="counter" id="counter">01 / 06</span>
   </div>
-  <div class="strip" id="strip" role="list"></div>
+  <ul class="strip" id="strip" aria-label="Example questions"></ul>
 </section>
 
 <!-- Title block -->
@@ -103,9 +103,10 @@
         <div>
           <p class="eyebrow bronze">RECEIVABLES OVERDUE</p>
           <p class="aging-total" id="agingOverdue">—</p>
-          <p class="muted small" id="agingSub">&nbsp;</p>
+          <p class="muted small" id="agingSub">Loading…</p>
+          <button class="btn-line" id="briefRetry" type="button" hidden>Try again</button>
         </div>
-        <button class="ask-link" type="button" data-ask="Show me the A/R aging and who I should call first today.">Who to call first <span aria-hidden="true">&rarr;</span></button>
+        <button class="ask-link" type="button" data-brief="overdue" data-ask="Show me the A/R aging and who I should call first today.">Who to call first <span aria-hidden="true">&rarr;</span></button>
       </div>
       <div class="aging-bar" id="agingBar" role="img" aria-label="Receivables by age"></div>
       <ul class="aging-legend" id="agingLegend"></ul>
@@ -116,19 +117,19 @@
         <p class="eyebrow bronze">LATE SALES ORDERS</p>
         <p class="b-number" id="lateCount">—</p>
         <ul class="b-list" id="lateList"></ul>
-        <button class="ask-link" type="button" data-ask="Which sales orders are late, and can we ship them now?">Can we ship them? <span aria-hidden="true">&rarr;</span></button>
+        <button class="ask-link" type="button" data-brief="late" data-ask="Which sales orders are late, and can we ship them now?">Can we ship them? <span aria-hidden="true">&rarr;</span></button>
       </article>
       <article class="b-card">
         <p class="eyebrow bronze">BELOW MINIMUM STOCK</p>
         <p class="b-number" id="reorderCount">—</p>
         <ul class="b-list" id="reorderList"></ul>
-        <button class="ask-link" type="button" data-ask="What should I reorder this week, and how much?">What to reorder <span aria-hidden="true">&rarr;</span></button>
+        <button class="ask-link" type="button" data-brief="reorder" data-ask="What should I reorder this week, and how much?">What to reorder <span aria-hidden="true">&rarr;</span></button>
       </article>
       <article class="b-card dark-card">
         <p class="eyebrow gold">OVER CREDIT LIMIT</p>
         <p class="b-number" id="creditCount">—</p>
         <ul class="b-list" id="creditList"></ul>
-        <button class="ask-link gold" type="button" data-ask="Which customers are over their credit limit, and what do they owe?">See the exposure <span aria-hidden="true">&rarr;</span></button>
+        <button class="ask-link gold" type="button" data-brief="credit" data-ask="Which customers are over their credit limit, and what do they owe?">See the exposure <span aria-hidden="true">&rarr;</span></button>
       </article>
     </div>
   </div>
@@ -142,7 +143,7 @@
       <h2 class="section-title">The <em>conversation</em>.</h2>
       <p class="lede">Collections, credit checks, stock and delivery dates, reorders, prices and quotations. The numbers come from SAP through tools and tested C#, not from the model's memory.</p>
 
-      <div class="thread" id="thread" aria-live="polite">
+      <div class="thread" id="thread" role="log" aria-label="Conversation">
         <div class="empty" id="empty">
           <p class="serif-note">Start with a question, or pick one from the gallery above.</p>
         </div>
@@ -201,8 +202,7 @@
 
       <div class="setup" id="setup" hidden>
         <p class="eyebrow gold">CHAT OFFLINE</p>
-        <p>The language model is not configured on this server yet. The daily brief, the data source connection and the rest of the page work without it.</p>
-        <code>Llm:ApiKey · or Llm:Endpoint for Ollama</code>
+        <p>No language model is connected on this server. The daily brief still works, and so do the example questions: they are answered from it.</p>
       </div>
     </aside>
   </div>

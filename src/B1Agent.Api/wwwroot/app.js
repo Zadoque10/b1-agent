@@ -4,15 +4,23 @@
   const $ = (id) => document.getElementById(id);
 
   const PROMPTS = [
-    { tag: "COLLECTIONS", q: "Who should I call first today about overdue invoices?" },
+    { tag: "COLLECTIONS", q: "Who should I call first today about overdue invoices?", brief: "overdue" },
     { tag: "CREDIT", q: "Can we accept a new order of $8,000 from Norm Thompson?" },
     { tag: "DELIVERY", q: "When can we ship 15 units of A00003?" },
-    { tag: "PURCHASING", q: "What should I reorder this week, and how much?" },
+    { tag: "PURCHASING", q: "What should I reorder this week, and how much?", brief: "reorder" },
     { tag: "QUOTATION", q: "Prepare a quotation for Parameter Technology: 2 x A00001 and 20 x A00005." },
     { tag: "PRICING", q: "What price does Parameter Technology pay for the Rainbow Color Printer 7.5?" }
   ];
 
-  const state = { history: [], busy: false, featured: 0, health: null, tools: [] };
+  // Without a language model the page still answers what the daily brief already calculated.
+  const OFFLINE_PROMPTS = [
+    PROMPTS[0],
+    { tag: "CREDIT", q: "Which customers are over their credit limit, and what do they owe?", brief: "credit" },
+    { tag: "DELIVERY", q: "Which sales orders are late?", brief: "late" },
+    PROMPTS[3]
+  ];
+
+  const state = { history: [], request: null, prompts: PROMPTS, featured: 0, health: null, brief: null, tools: [] };
 
   // ------------------------------------------------------------ helpers
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -55,6 +63,12 @@
       out.push(`<p>${inline(para.join("<br>"))}</p>`);
     }
     return out.join("");
+  }
+
+  async function getJson(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url} returned ${res.status}`);
+    return res.json();
   }
 
   const formatArgs = (json) => {
@@ -186,53 +200,52 @@
 
   // ------------------------------------------------------------ gallery
   const strip = $("strip");
-  PROMPTS.forEach((p, idx) => {
-    const b = document.createElement("button");
-    b.className = "thumb";
-    b.type = "button";
-    b.setAttribute("role", "listitem");
-    b.innerHTML = `<p class="eyebrow gold">${p.tag}</p><p>${esc(p.q)}</p>`;
-    b.addEventListener("click", () => { setFeatured(idx); ask(p.q); });
-    b.addEventListener("mouseenter", () => setFeatured(idx));
-    strip.appendChild(b);
-  });
+
+  function setPrompts(prompts) {
+    if (state.prompts === prompts && strip.children.length) return;
+    state.prompts = prompts;
+    strip.innerHTML = "";
+    prompts.forEach((p, idx) => {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.className = "thumb";
+      b.type = "button";
+      b.innerHTML = `<span class="eyebrow gold">${p.tag}</span><span>${esc(p.q)}</span>`;
+      b.addEventListener("click", () => { setFeatured(idx); ask(p.q); });
+      li.appendChild(b);
+      strip.appendChild(li);
+    });
+    setFeatured(0);
+  }
 
   function setFeatured(idx) {
-    state.featured = (idx + PROMPTS.length) % PROMPTS.length;
-    const p = PROMPTS[state.featured];
-    const q = $("featuredQ");
-    q.classList.add("out");
-    setTimeout(() => {
-      q.textContent = p.q;
-      $("featuredTag").textContent = p.tag;
-      q.classList.remove("out");
-    }, 220);
-    $("counter").textContent = `${String(state.featured + 1).padStart(2, "0")} / ${String(PROMPTS.length).padStart(2, "0")}`;
-    [...strip.children].forEach((c, i) => c.classList.toggle("active", i === state.featured));
+    const n = state.prompts.length;
+    state.featured = (idx + n) % n;
+    const p = state.prompts[state.featured];
+    $("featuredQ").textContent = p.q;
+    $("featuredTag").textContent = p.tag;
+    $("counter").textContent = `${String(state.featured + 1).padStart(2, "0")} / ${String(n).padStart(2, "0")}`;
+    [...strip.children].forEach((li, i) => li.firstChild.classList.toggle("active", i === state.featured));
   }
 
   $("prev").addEventListener("click", () => setFeatured(state.featured - 1));
   $("next").addEventListener("click", () => setFeatured(state.featured + 1));
-  $("featuredAsk").addEventListener("click", () => ask(PROMPTS[state.featured].q));
-
-  let auto = setInterval(() => setFeatured(state.featured + 1), 6000);
-  document.querySelector(".gallery").addEventListener("mouseenter", () => clearInterval(auto));
-  document.querySelector(".gallery").addEventListener("mouseleave", () => { auto = setInterval(() => setFeatured(state.featured + 1), 6000); });
+  $("featuredAsk").addEventListener("click", () => ask(state.prompts[state.featured].q));
 
   // ------------------------------------------------------------ health + tools
   async function loadHealth() {
     const pill = $("statusPill");
     try {
-      const h = await (await fetch("/api/health")).json();
+      const h = await getJson("/api/health");
       state.health = h;
       const source = h.sapMode === "Demo" ? "OEC Computers · Demo" : h.sapLabel;
-      $("statusText").textContent = h.llmConfigured ? `${source} · ${h.model}` : `${source} · no LLM`;
+      $("statusText").textContent = h.llmConfigured ? h.model : "Chat model offline";
       pill.classList.remove("ok", "warn", "customer");
       pill.classList.add(h.llmConfigured ? "ok" : "warn");
       if (h.sapMode === "Customer") pill.classList.add("customer");
       $("sapMode").textContent = source;
-      $("llmState").textContent = h.llmConfigured ? h.model : "Not configured";
-      $("modelName").textContent = h.llmConfigured ? h.model : "Not configured";
+      $("llmState").textContent = h.llmConfigured ? h.model : "Offline";
+      $("modelName").textContent = h.llmConfigured ? h.model : "Offline";
       $("traceSource").textContent = source;
       const refLabel = h.sapMode === "Demo" ? "OEC COMPUTERS · SBODEMOUS" : `${h.sapLabel.split(" on ")[0]}`.toUpperCase();
       $("refPill").textContent = refLabel;
@@ -249,8 +262,10 @@
       document.querySelectorAll("#modeChips .chip").forEach((c) =>
         c.classList.toggle("on", c.dataset.mode === (h.sapMode === "Demo" ? "Demo" : "ServiceLayer")));
       $("setup").hidden = h.llmConfigured;
+      setPrompts(h.llmConfigured ? PROMPTS : OFFLINE_PROMPTS);
     } catch {
       $("statusText").textContent = "API unreachable";
+      pill.classList.remove("ok", "customer");
       pill.classList.add("warn");
     }
   }
@@ -291,7 +306,7 @@
   }
 
   async function loadConnection() {
-    try { showConnection(await (await fetch("/api/connection")).json()); } catch { /* keep defaults */ }
+    try { showConnection(await getJson("/api/connection")); } catch { /* keep defaults */ }
   }
 
   async function dataSourceChanged() {
@@ -340,7 +355,7 @@
 
   async function loadTools() {
     try {
-      state.tools = await (await fetch("/api/tools")).json();
+      state.tools = await getJson("/api/tools");
       $("toolCount").textContent = state.tools.length;
       $("toolList").innerHTML = state.tools.map((t) => `<li data-tool="${esc(t.name)}" title="${esc(t.description)}">${esc(t.name)}</li>`).join("");
     } catch { /* console stays empty */ }
@@ -352,9 +367,22 @@
   }
 
   // ------------------------------------------------------------ trace
+  const TRACE_START = $("timeline").innerHTML;
+
+  function resetTrace() {
+    $("timeline").innerHTML = TRACE_START;
+    $("callCount").textContent = "0";
+    $("callNote").textContent = "Ask something to see the trace.";
+  }
+
   function renderTrace(question, reply) {
     const calls = reply.toolCalls || [];
-    const steps = [
+    const steps = reply.fromBrief ? [
+      ["QUESTION", esc(question)],
+      ["API", "<code>GET /api/brief</code> read the open documents, stock and balances."],
+      ["RULES", "Tested C# calculated the figures."],
+      ["ANSWER", "Laid out by this page. No language model was involved."]
+    ] : [
       ["QUESTION", esc(question)],
       ["MODEL", calls.length ? `Decided it needed ${calls.length} tool call${calls.length > 1 ? "s" : ""}.` : "Answered without calling SAP."],
       ...calls.map((c) => ["TOOL CALL", `<code>${esc(c.name)}</code> ${esc(formatArgs(c.arguments))}`]),
@@ -363,12 +391,9 @@
     $("timeline").innerHTML = steps.map(([l, b], i) =>
       `<li class="live" style="animation-delay:${i * 110}ms"><span class="t-label">${l}</span><span class="t-body">${b}</span></li>`).join("");
 
-    const count = $("callCount");
-    const target = calls.length;
-    let n = 0;
-    count.textContent = "0";
-    const tick = setInterval(() => { if (n >= target) return clearInterval(tick); count.textContent = ++n; }, 120);
-    $("callNote").textContent = target ? [...new Set(calls.map((c) => c.name))].join(" · ") : "No SAP data was needed for this one.";
+    $("callCount").textContent = calls.length;
+    $("callNote").textContent = calls.length ? [...new Set(calls.map((c) => c.name))].join(" · ")
+      : reply.fromBrief ? "Answered from the daily brief." : "No SAP data was needed for this one.";
   }
 
 
@@ -396,7 +421,9 @@
 
   async function loadBrief() {
     try {
-      const b = await (await fetch("/api/brief")).json();
+      const b = await getJson("/api/brief");
+      state.brief = b;
+      $("briefRetry").hidden = true;
       const date = new Date(b.date + "T12:00:00");
       $("briefDate").textContent = date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
       $("agingOverdue").textContent = money(b.receivablesOverdue);
@@ -419,81 +446,129 @@
       $("creditList").innerHTML = listItems(b.customersOverLimit.map((c) =>
         `<li><span>${esc(c.cardName)}</span><span>+${money(c.overBy)}</span></li>`), "Everyone is within limit.");
     } catch {
-      $("agingSub").textContent = "Could not load the brief.";
+      // Clear everything: figures from a previous company must not stay on screen.
+      state.brief = null;
+      ["briefDate", "agingOverdue", "lateCount", "reorderCount", "creditCount"].forEach((id) => ($(id).textContent = "—"));
+      ["agingBar", "agingLegend", "lateList", "reorderList", "creditList"].forEach((id) => ($(id).innerHTML = ""));
+      $("agingSub").textContent = "The brief could not be loaded.";
+      $("briefRetry").hidden = false;
     }
   }
 
+  $("briefRetry").addEventListener("click", loadBrief);
   document.querySelectorAll("[data-ask]").forEach((b) => b.addEventListener("click", () => ask(b.dataset.ask)));
 
   // ------------------------------------------------------------ quotation proposal
   function shipBadge(line) {
     if (line.canShipNow) return `<span class="ship now">ships now</span>`;
-    if (line.fullQuantityDate) return `<span class="ship later">from ${line.fullQuantityDate}</span>`;
+    if (line.fullQuantityDate) return `<span class="ship later">from ${esc(line.fullQuantityDate)}</span>`;
     return `<span class="ship short">short</span>`;
   }
 
-  function renderProposal(p) {
+  function renderProposal(p, question) {
     const el = document.createElement("div");
     el.className = "proposal";
     const expires = new Date(p.expiresAt);
     el.innerHTML = `
       <div class="proposal-head">
         <div>
-          <p class="eyebrow gold">SALES QUOTATION · AWAITING YOUR CONFIRMATION</p>
-          <h4>${esc(p.cardName)}</h4>
-          <span class="sub">${esc(p.cardCode)} · valid until ${p.validUntil}</span>
+          <p class="eyebrow gold">SALES QUOTATION · <span class="proposal-status">AWAITING YOUR CONFIRMATION</span></p>
+          <h3>${esc(p.cardName)}</h3>
+          <span class="sub">${esc(p.cardCode)} · valid until ${esc(p.validUntil)}</span>
         </div>
         <span class="verdict ${esc(p.creditVerdict)}">CREDIT · ${esc(p.creditVerdict).toUpperCase()}</span>
       </div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>ITEM</th><th class="num">QTY</th><th class="num">UNIT PRICE</th><th class="num">TOTAL</th><th>STOCK</th></tr></thead>
-        <tbody>${p.lines.map((l) => `<tr>
-          <td>${esc(l.itemCode)} · ${esc(l.itemName)}</td>
-          <td class="num">${qty(l.quantity)}</td>
-          <td class="num">${money2(l.unitPrice, l.currency)}</td>
-          <td class="num">${money2(l.lineTotal, l.currency)}</td>
-          <td>${shipBadge(l)}</td></tr>`).join("")}</tbody>
+      <div class="table-wrap"><table role="table">
+        <thead role="rowgroup"><tr role="row"><th role="columnheader">ITEM</th><th role="columnheader" class="num">QTY</th><th role="columnheader" class="num">UNIT PRICE</th><th role="columnheader" class="num">TOTAL</th><th role="columnheader">STOCK</th></tr></thead>
+        <tbody role="rowgroup">${p.lines.map((l) => `<tr role="row">
+          <td role="cell" class="p-item">${esc(l.itemCode)} · ${esc(l.itemName)}</td>
+          <td role="cell" class="num p-qty">${qty(l.quantity)}</td>
+          <td role="cell" class="num p-price">${money2(l.unitPrice, l.currency)}</td>
+          <td role="cell" class="num p-total">${money2(l.lineTotal, l.currency)}</td>
+          <td role="cell" class="p-stock">${shipBadge(l)}</td></tr>`).join("")}</tbody>
       </table></div>
       <div class="proposal-total"><span>TOTAL BEFORE TAX</span><strong>${money2(p.total, p.currency)}</strong></div>
       ${p.creditReasons.length ? `<ul class="reasons">${p.creditReasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
       <p class="proposal-target">${p.writesAllowed ? "Will be created in" : "Read-only connection to"} <b>${esc(p.target)}</b>${p.writesAllowed ? "" : ". Reconnect with “Allow creating sales quotations” to create it."}</p>
       <div class="proposal-actions">
-        <button class="btn-green" type="button" data-act="confirm"${p.writesAllowed ? "" : " disabled"}>Create in SAP B1</button>
+        <button class="btn-green" type="button" data-act="confirm"${p.writesAllowed ? "" : " disabled"}>Confirm and create</button>
         <button class="btn-outline" type="button" data-act="cancel">Discard</button>
       </div>
-      <p class="proposal-foot">Nothing has been created yet. Prices from price list ${p.lines[0].priceList}. This proposal expires at ${expires.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p>`;
+      <p class="proposal-foot">Nothing has been created yet. Prices from price list ${esc([...new Set(p.lines.map((l) => l.priceList))].join(", "))}. This proposal expires at ${expires.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p>`;
 
-    const buttons = el.querySelectorAll("[data-act]");
-    const finish = (html, err) => {
-      buttons.forEach((b) => b.remove());
+    const actions = el.querySelector(".proposal-actions");
+    const buttons = actions.querySelectorAll("[data-act]");
+    const confirm = actions.querySelector("[data-act=confirm]");
+
+    const say = (message, err) => {
+      el.querySelector(".proposal-done")?.remove();
+      const done = document.createElement("div");
+      done.className = `proposal-done${err ? " err" : ""}`;
+      done.tabIndex = -1;
+      done.textContent = message;
+      el.appendChild(done);
+      return done;
+    };
+    const finish = (status, message, err) => {
+      clearTimeout(expiry);
+      const hadFocus = el.contains(document.activeElement);
+      actions.remove();
       el.querySelector(".proposal-foot")?.remove();
+      el.querySelector(".proposal-status").textContent = status;
       el.classList.add("closed");
-      el.insertAdjacentHTML("beforeend", `<div class="proposal-done${err ? " err" : ""}">${html}</div>`);
+      const done = say(message, err);
+      if (hadFocus) done.focus({ preventScroll: true });
+      return done;
+    };
+    const canRetry = (message) => {
+      say(message, true);
+      confirm.textContent = "Confirm and create";
+      buttons.forEach((b) => (b.disabled = b === confirm && !p.writesAllowed));
+    };
+    const created = (docNum) => {
+      finish("CREATED", `Created in ${p.target} as sales quotation #${docNum}.`);
+      state.history.push({ role: "assistant", content: `(The user confirmed the proposal. Sales quotation ${docNum} was created in SAP B1.)` });
+    };
+    const expired = () => {
+      if (!el.contains(actions)) return;
+      finish("EXPIRED", "This proposal expired, so nothing was created. Prices and stock may have changed since.", true)
+        .appendChild(askButton("Prepare it again", question));
+    };
+    const expiry = setTimeout(expired, Math.max(0, expires - Date.now()));
+
+    // The reply to a confirmation got lost. Ask the server what happened instead of inviting a second quotation.
+    const checkOutcome = async () => {
+      try {
+        const s = await getJson(`/api/actions/${encodeURIComponent(p.actionId)}`);
+        if (s.created) created(s.created.docNum);
+        else if (s.status === "Pending") canRetry("The connection dropped before the result came back. Check the sales quotations in SAP before confirming again.");
+        else if (s.status === "Expired") expired();
+        else if (s.status === "Cancelled") finish("DISCARDED", "Discarded. Nothing was created in SAP.");
+        else finish("NOT CLEAR", "The confirmation arrived, but its result is not known yet. Check the sales quotations in SAP before preparing another.", true);
+      } catch {
+        canRetry("Could not reach the server, so it is not clear whether the quotation was created. Check the sales quotations in SAP before confirming again.");
+      }
     };
 
     buttons.forEach((btn) => btn.addEventListener("click", async () => {
-      buttons.forEach((b) => (b.disabled = true));
       const action = btn.dataset.act;
+      buttons.forEach((b) => (b.disabled = true));
+      el.querySelector(".proposal-done")?.remove();
+      if (action === "confirm") confirm.textContent = "Creating…";
       try {
         const res = await fetch(`/api/actions/${encodeURIComponent(p.actionId)}/${action}`, { method: "POST" });
         const body = await res.json().catch(() => ({}));
-        if (res.status === 502) {
-          // SAP rejected the document; the proposal is still pending, so the user can retry.
-          el.querySelector(".proposal-done.err")?.remove();
-          el.insertAdjacentHTML("beforeend", `<div class="proposal-done err">${esc(body.detail || "SAP rejected the quotation.")}</div>`);
-          buttons.forEach((b) => (b.disabled = false));
-          return;
-        }
-        if (!res.ok) { finish(esc(body.detail || "This proposal can no longer be used."), true); return; }
-        if (action === "confirm") {
-          finish(`Created in SAP B1 as sales quotation <strong>#${body.docNum}</strong>.`);
-          state.history.push({ role: "assistant", content: `(The user confirmed the proposal. Sales quotation ${body.docNum} was created in SAP B1.)` });
-        } else {
-          finish("Discarded. Nothing was created in SAP.");
+        // On 502 SAP rejected the document; the proposal is still pending, so the user can retry.
+        if (res.status === 502) canRetry(body.detail || "SAP rejected the quotation.");
+        else if (!res.ok && expires <= Date.now()) expired();
+        else if (!res.ok) finish("CLOSED", body.detail || "This proposal can no longer be used.", true);
+        else if (action === "confirm") created(body.docNum);
+        else {
+          finish("DISCARDED", "Discarded. Nothing was created in SAP.");
           state.history.push({ role: "assistant", content: "(The user discarded the quotation proposal.)" });
         }
       } catch {
-        buttons.forEach((b) => (b.disabled = false));
+        await checkOutcome();
       }
     }));
     return el;
@@ -501,6 +576,7 @@
 
   // ------------------------------------------------------------ chat
   const thread = $("thread");
+  const THREAD_START = thread.innerHTML;
   const input = $("input");
   const send = $("send");
 
@@ -514,16 +590,91 @@
     return el;
   }
 
-  async function ask(text) {
-    if (state.busy || !text.trim()) return;
-    state.busy = true;
-    send.disabled = true;
-    document.getElementById("assistant").scrollIntoView({ block: "start" });
+  // ---- answers that need no language model
+  const table = (head, rows) => `<div class="table-wrap"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${
+    rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+
+  const BRIEF_ANSWERS = {
+    overdue: (b) => {
+      const c = b.topOverdueCustomers;
+      return c.length
+        ? `<p><strong>Start with ${esc(c[0].cardName)}.</strong> They have the largest overdue balance: ${money(c[0].totalOverdue)}, the oldest part ${c[0].oldestDaysOverdue} days late.</p>` +
+          table(["Customer", "Overdue", "Oldest"], c.map((x) => [x.cardName, money(x.totalOverdue), `${x.oldestDaysOverdue} days`]))
+        : "<p>No customer has overdue invoices.</p>";
+    },
+    credit: (b) => b.customersOverLimit.length
+      ? `<p><strong>${b.customersOverLimit.length} customer${b.customersOverLimit.length === 1 ? " is" : "s are"} over the credit limit.</strong> Exposure is the balance plus open orders.</p>` +
+        table(["Customer", "Exposure", "Limit", "Over by"], b.customersOverLimit.map((x) => [x.cardName, money(x.exposure), money(x.creditLimit), money(x.overBy)]))
+      : "<p>Every customer is within their credit limit.</p>",
+    late: (b) => b.lateOrders
+      ? `<p><strong>${b.lateOrders} sales order${b.lateOrders === 1 ? " is" : "s are"} past the due date</strong>, worth ${money(b.lateOrdersValue)}.</p>` +
+        table(["Order", "Customer", "Late by"], b.lateOrderList.map((o) => [`#${o.docNum}`, o.cardName, `${o.daysOverdue} days`]))
+      : "<p>No sales order is late.</p>",
+    reorder: (b) => b.itemsBelowMinimum
+      ? `<p><strong>${b.itemsBelowMinimum} item${b.itemsBelowMinimum === 1 ? " is" : "s are"} below minimum stock.</strong> Projected stock is in stock, minus committed, plus on order.</p>` +
+        table(["Item", "Warehouse", "Projected", "Minimum", "Buy"], b.topReorders.map((r) => [`${r.itemCode} · ${r.itemName}`, r.warehouseCode, qty(r.projected), qty(r.minimumStock), qty(r.suggestedQuantity)]))
+      : "<p>No item is below its minimum stock.</p>"
+  };
+
+  function answerOffline(text, topic) {
+    monitorIdle();
+    if (topic && state.brief) {
+      const el = addMessage("agent", BRIEF_ANSWERS[topic](state.brief) +
+        `<p class="source-note">From the daily brief. The chat model is offline here, so no language model was involved.</p>`);
+      renderTrace(text, { fromBrief: true });
+      return el;
+    }
+    const el = addMessage("notice", `<p>The chat model is offline on this server, so free questions, price checks and quotations are not available right now.${
+      state.brief ? " These are answered from the daily brief:" : ""}</p>`);
+    if (state.brief) {
+      const list = document.createElement("div");
+      list.className = "suggestions";
+      OFFLINE_PROMPTS.forEach((p) => list.appendChild(askButton(p.q, p.q)));
+      el.querySelector(".body").appendChild(list);
+    }
+    return el;
+  }
+
+  function askButton(label, question) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn-line";
+    b.textContent = label;
+    b.addEventListener("click", () => ask(question));
+    return b;
+  }
+
+  function showError(message, question) {
+    addMessage("error", `<p>${esc(message)}</p>`).querySelector(".body").appendChild(askButton("Try again", question));
+    monitorIdle();
+  }
+
+  function setBusy(busy) {
+    thread.setAttribute("aria-busy", busy);
+    document.querySelectorAll("#send, #featuredAsk, #surprise, .thumb, .ask-link, .btn-line").forEach((b) => (b.disabled = busy));
+  }
+
+  async function ask(text, { typed = false } = {}) {
+    if (state.request || !text.trim()) return;
+    const request = state.request = new AbortController();
+    const question = addMessage("user", esc(text));
+    // Move keyboard focus along with the view, so the answer comes next for keyboard and screen reader users.
+    if (!typed) { question.tabIndex = -1; question.focus({ preventScroll: true }); }
+    setBusy(true);
+
+    const topic = [...OFFLINE_PROMPTS, ...document.querySelectorAll("[data-ask]")]
+      .map((p) => p.dataset ? { q: p.dataset.ask, brief: p.dataset.brief } : p).find((p) => p.q === text)?.brief;
+    if (state.health?.llmConfigured === false) {
+      answerOffline(text, topic);
+      question.scrollIntoView({ block: "start" });
+      finishRequest(typed);
+      return;
+    }
 
     state.history.push({ role: "user", content: text });
-    addMessage("user", esc(text));
-    const pending = addMessage("agent", `<span class="thinking"><i></i><i></i><i></i></span>`);
-    pending.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const pending = addMessage("agent", `<span class="thinking" aria-hidden="true"><i></i><i></i><i></i></span><span class="thinking-text">Working on it…</span>`);
+    const slow = setTimeout(() => (pending.querySelector(".thinking-text").textContent = "Still working. Questions that need several tools take longer."), 8000);
+    question.scrollIntoView({ block: "start" });
     monitorBegin();
     const started = performance.now();
 
@@ -531,50 +682,61 @@
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: state.history })
+        body: JSON.stringify({ messages: state.history }),
+        signal: request.signal
       });
       const body = await res.json().catch(() => ({}));
+      if (request.signal.aborted) return;
+      pending.remove();
 
       if (!res.ok) {
-        pending.remove();
         state.history.pop();
-        addMessage("error", esc(body.detail || body.title || `Request failed (${res.status}).`));
-        monitorIdle();
+        if (res.status === 503) {
+          await loadHealth();
+          if (request.signal.aborted) return;
+          if (state.health?.llmConfigured === false) { answerOffline(text, topic); return; }
+        }
+        showError(res.status === 429 ? "Too many questions in the last minute. Wait a moment and try again."
+          : body.detail || "The assistant could not answer that one. Nothing was changed in SAP.", text);
         return;
       }
 
       const calls = body.toolCalls || [];
       monitorShow(calls, performance.now() - started);
-      pending.remove();
-
       state.history.push({ role: "assistant", content: body.reply });
       const chips = calls.length
-        ? `<div class="calls">${calls.map((c) => `<span class="call"><b>${esc(c.name)}</b> ${esc(formatArgs(c.arguments))}</span>`).join("")}</div>`
+        ? `<div class="calls" role="group" aria-label="Tools used">${calls.map((c) => `<span class="call"><b>${esc(c.name)}</b> ${esc(formatArgs(c.arguments))}</span>`).join("")}</div>`
         : "";
-      const el = addMessage("agent", markdown(body.reply) + chips);
-      (body.pendingActions || []).forEach((p) => el.appendChild(renderProposal(p)));
-      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      const el = addMessage("agent", (markdown(body.reply) || "<p>The model returned an empty answer. Try rephrasing the question.</p>") + chips);
+      (body.pendingActions || []).forEach((p) => el.appendChild(renderProposal(p, text)));
+      if (el.getBoundingClientRect().top > innerHeight * .6) question.scrollIntoView({ block: "start" });
       highlightTools(calls);
       renderTrace(text, body);
     } catch {
+      if (request.signal.aborted) return;
       pending.remove();
       state.history.pop();
-      addMessage("error", "Could not reach the API.");
-      monitorIdle();
+      showError("Could not reach the server. Check your connection and try again.", text);
     } finally {
-      state.busy = false;
-      send.disabled = false;
-      input.focus({ preventScroll: true });
+      clearTimeout(slow);
+      if (state.request === request) finishRequest(typed);
     }
+  }
+
+  function finishRequest(typed) {
+    state.request = null;
+    setBusy(false);
+    // Keep typing on a desktop, but don't pop up the keyboard over the answer on a phone.
+    if (typed && matchMedia("(pointer: fine)").matches) input.focus({ preventScroll: true });
   }
 
   $("form").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || state.request) return;
     input.value = "";
     input.style.height = "";
-    ask(text);
+    ask(text, { typed: true });
   });
 
   input.addEventListener("keydown", (e) => {
@@ -582,18 +744,21 @@
   });
   input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = `${input.scrollHeight}px`; });
 
-  $("surprise").addEventListener("click", () => ask(PROMPTS[Math.floor(Math.random() * PROMPTS.length)].q));
+  $("surprise").addEventListener("click", () => ask(state.prompts[Math.floor(Math.random() * state.prompts.length)].q));
   function resetConversation() {
+    state.request?.abort();
+    if (state.request) finishRequest(false);
     state.history = [];
-    thread.innerHTML = `<div class="empty" id="empty"><p class="serif-note">Start with a question, or pick one from the gallery above.</p></div>`;
+    thread.innerHTML = THREAD_START;
     highlightTools([]);
+    resetTrace();
     monitorIdle();
   }
   $("reset").addEventListener("click", resetConversation);
 
   // ------------------------------------------------------------ boot
   revealTitle($("title"));
-  setFeatured(0);
+  setPrompts(PROMPTS);
   onScroll();
   loadHealth();
   loadConnection();

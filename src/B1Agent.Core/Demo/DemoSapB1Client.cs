@@ -281,7 +281,7 @@ public sealed class DemoSapB1Client : ISapB1Client, ISapB1Writer
         new()
         {
             DocEntry = entry, DocNum = num, CardCode = cardCode, CardName = cardName,
-            DocDate = date.ToString("yyyy-MM-dd"), DocDueDate = due.ToString("yyyy-MM-dd"),
+            DocDate = SlMapper.FormatDate(date), DocDueDate = SlMapper.FormatDate(due),
             DocTotal = total, PaidToDate = paid, DocCurrency = "USD"
         };
 }

@@ -1,8 +1,10 @@
+using System.Globalization;
+
 namespace B1Agent.Core.Agent;
 
 internal static class SystemPrompt
 {
-    public static string Build(DateTime today) => $"""
+    public static string Build(DateOnly today) => string.Create(CultureInfo.InvariantCulture, $"""
         You are an assistant for a company that runs SAP Business One. You help sales, finance and
         warehouse staff answer questions about customers, items, stock, sales orders and invoices.
 
@@ -27,5 +29,5 @@ internal static class SystemPrompt
           summarise what the user would need to do in SAP B1.
         - Be concise. Use a short table when comparing more than three records.
         - Reply in the language the user writes in.
-        """;
+        """);
 }

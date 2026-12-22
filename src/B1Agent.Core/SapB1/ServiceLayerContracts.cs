@@ -190,6 +190,9 @@ internal static class SlMapper
             doc.DocCurrency ?? "", overdue);
     }
 
+    /// <summary>A date as Service Layer expects it. "O" is always the Gregorian yyyy-MM-dd, whatever the server's culture.</summary>
+    internal static string FormatDate(DateOnly date) => date.ToString("O", CultureInfo.InvariantCulture);
+
     // Service Layer returns dates as "yyyy-MM-dd" (v1) or "yyyy-MM-ddT00:00:00Z" depending on version.
     internal static DateOnly ParseDate(string? value) =>
         string.IsNullOrWhiteSpace(value) || value.Length < 10

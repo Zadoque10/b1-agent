@@ -131,7 +131,7 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         var today = Today();
         var url = ODataQuery.Build("Orders",
             select: DocumentFields,
-            filter: $"DocumentStatus eq 'bost_Open' and DocDueDate lt {ODataQuery.Literal(today.ToString("yyyy-MM-dd"))}",
+            filter: $"DocumentStatus eq 'bost_Open' and DocDueDate lt {ODataQuery.Literal(SlMapper.FormatDate(today))}",
             orderBy: "DocDueDate asc",
             top: Clamp(top));
 
@@ -193,7 +193,7 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
         var body = new
         {
             draft.CardCode,
-            DocDueDate = draft.ValidUntil.ToString("yyyy-MM-dd"),
+            DocDueDate = SlMapper.FormatDate(draft.ValidUntil),
             draft.Comments,
             DocumentLines = draft.Lines.Select(l => new { l.ItemCode, l.Quantity, l.UnitPrice }).ToList()
         };

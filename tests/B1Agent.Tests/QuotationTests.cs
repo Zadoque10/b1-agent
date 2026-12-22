@@ -98,7 +98,7 @@ public class QuotationTests
             }),
             ScriptedChatClient.Text("Your quotation for Norm Thompson is ready for review: USD 2,250.00."));
 
-        var agent = new B1ChatAgent(new ChatClientBuilder(llm).UseFunctionInvocation().Build(), demo.Tools, demo.Quotations);
+        var agent = new B1ChatAgent(new ChatClientBuilder(llm).UseFunctionInvocation().Build(), demo.Tools, demo.Insights, demo.Quotations);
         var reply = await agent.AskAsync([new ChatTurn("user", "Quote 5 A00001 for Norm Thompson")]);
 
         var proposal = Assert.Single(reply.PendingActions);

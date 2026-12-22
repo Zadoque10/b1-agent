@@ -18,7 +18,7 @@ public class AgentTests
     private static B1ChatAgent Agent(IChatClient llm, Demo? demo = null)
     {
         demo ??= new Demo();
-        return new B1ChatAgent(WithToolLoop(llm), demo.Tools, demo.Quotations);
+        return new B1ChatAgent(WithToolLoop(llm), demo.Tools, demo.Insights, demo.Quotations);
     }
 
     [Fact]
@@ -49,6 +49,7 @@ public class AgentTests
         var first = llm.Calls[0][0];
         Assert.Equal(ChatRole.System, first.Role);
         Assert.Contains("SAP Business One", first.Text);
+        Assert.Contains("Today is 2026-10-08.", first.Text); // the app's clock, not the machine's
     }
 
     [Fact]

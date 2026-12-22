@@ -1,3 +1,4 @@
+using System.Globalization;
 using B1Agent.Core.SapB1;
 
 namespace B1Agent.Core.Insights;
@@ -8,6 +9,10 @@ namespace B1Agent.Core.Insights;
 /// </summary>
 public static class Calculations
 {
+    // The texts below go to an English UI and to the model, so they must read the same whatever the server's
+    // regional settings are ("2.000,00" would be misread as two).
+    private static string Text(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
+
     // ---------------------------------------------------------------- aging
 
     public static AgingReport Aging(IEnumerable<DocumentSummary> openInvoices, DateOnly asOf)
@@ -57,17 +62,17 @@ public static class Calculations
         if (bp.CreditLimit <= 0)
             Raise(CreditVerdict.Review, "No credit limit is set for this customer.");
         else if (after > bp.CreditLimit)
-            Raise(CreditVerdict.Block, $"The order would take exposure to {after:N2}, {after - bp.CreditLimit:N2} over the {bp.CreditLimit:N2} credit limit.");
+            Raise(CreditVerdict.Block, Text($"The order would take exposure to {after:N2}, {after - bp.CreditLimit:N2} over the {bp.CreditLimit:N2} credit limit."));
 
         if (oldest > policy.BlockWhenOverdueDays)
             Raise(CreditVerdict.Block, $"An invoice is {oldest} days overdue (block above {policy.BlockWhenOverdueDays}).");
         else if (oldest > policy.ReviewWhenOverdueDays)
             Raise(CreditVerdict.Review, $"An invoice is {oldest} days overdue (review above {policy.ReviewWhenOverdueDays}).");
         else if (overdueAmount > 0)
-            reasons.Add($"{overdueAmount:N2} is overdue, the oldest by {oldest} days, within policy.");
+            reasons.Add(Text($"{overdueAmount:N2} is overdue, the oldest by {oldest} days, within policy."));
 
         if (verdict == CreditVerdict.Approve && headroom is not null)
-            reasons.Add($"Within the credit limit, with {headroom:N2} of headroom after this order.");
+            reasons.Add(Text($"Within the credit limit, with {headroom:N2} of headroom after this order."));
 
         return new CreditCheck(bp.CardCode, bp.CardName, orderAmount, bp.CreditLimit, exposure, after, headroom,
             overdueAmount, oldest, verdict.ToString(), reasons);
@@ -101,10 +106,10 @@ public static class Calculations
         var canShipNow = availableNow >= requested;
 
         var summary = canShipNow
-            ? $"Yes: {availableNow:N0} available {where} now, enough for {requested:N0}."
+            ? Text($"Yes: {availableNow:#,0.##} available {where} now, enough for {requested:#,0.##}.")
             : fullDate is not null
-                ? $"Not today: {Math.Max(0, availableNow):N0} available {where} now. The full {requested:N0} can ship from {fullDate:yyyy-MM-dd}, when incoming purchase orders arrive."
-                : $"Not enough: {Math.Max(0, availableNow):N0} available {where} now and open purchase orders still leave {shortfall:N0} short. A new purchase is needed.";
+                ? Text($"Not today: {Math.Max(0, availableNow):#,0.##} available {where} now. The full {requested:#,0.##} can ship from {fullDate:yyyy-MM-dd}, when incoming purchase orders arrive.")
+                : Text($"Not enough: {Math.Max(0, availableNow):#,0.##} available {where} now and open purchase orders still leave {shortfall:#,0.##} short. A new purchase is needed.");
 
         return new Availability(stock.ItemCode, stock.ItemName, whs, requested, availableNow, canShipNow, fullDate, shortfall, supply, summary);
     }

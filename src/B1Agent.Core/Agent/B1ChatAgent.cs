@@ -1,5 +1,6 @@
 using System.Text.Json;
 using B1Agent.Core.Actions;
+using B1Agent.Core.Insights;
 using Microsoft.Extensions.AI;
 
 namespace B1Agent.Core.Agent;
@@ -20,7 +21,7 @@ public sealed record AgentReply(string Reply, IReadOnlyList<ToolCallInfo> ToolCa
 /// it runs the tool-calling loop (model asks for a tool, we run it, the result goes back to the model)
 /// until the model produces a final answer.
 /// </summary>
-public sealed class B1ChatAgent(IChatClient chatClient, B1Tools tools, QuotationService quotations)
+public sealed class B1ChatAgent(IChatClient chatClient, B1Tools tools, B1Insights insights, QuotationService quotations)
 {
     public const int MaxHistoryTurns = 20;
     public const int MaxMessageLength = 4_000;
@@ -29,7 +30,7 @@ public sealed class B1ChatAgent(IChatClient chatClient, B1Tools tools, Quotation
 
     public async Task<AgentReply> AskAsync(IReadOnlyList<ChatTurn> history, CancellationToken ct = default)
     {
-        var messages = new List<ChatMessage> { new(ChatRole.System, SystemPrompt.Build(DateTime.Today)) };
+        var messages = new List<ChatMessage> { new(ChatRole.System, SystemPrompt.Build(insights.Today)) };
         messages.AddRange(history.TakeLast(MaxHistoryTurns).Select(ToChatMessage));
 
         var response = await chatClient.GetResponseAsync(messages, new ChatOptions { Tools = _tools }, ct);

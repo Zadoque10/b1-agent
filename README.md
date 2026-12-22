@@ -9,7 +9,7 @@ The arithmetic (aging, credit exposure, available-to-promise, reorder quantities
 so the model only explains finished numbers.
 
 Built with .NET 10, ASP.NET Core and [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai),
-so the LLM provider is a configuration choice: OpenAI, Azure OpenAI, or a local model through Ollama.
+so the LLM provider is a configuration choice: OpenAI, Azure OpenAI, Google Gemini, or a local model through Ollama.
 
 It runs out of the box in **demo mode** with sample data, so no SAP installation is needed to try it.
 
@@ -107,7 +107,7 @@ is handled by `UseFunctionInvocation()` from Microsoft.Extensions.AI, capped at 
 
 ## Quick start (demo data)
 
-Requirements: .NET 10 SDK, and either an OpenAI API key or [Ollama](https://ollama.com) running locally.
+Requirements: .NET 10 SDK, and an OpenAI or Gemini API key, or [Ollama](https://ollama.com) running locally.
 
 ```bash
 git clone https://github.com/Zadoque10/b1-agent.git
@@ -121,10 +121,18 @@ ollama pull qwen2.5:7b
 dotnet user-secrets set "Llm:Endpoint" "http://localhost:11434/v1" --project src/B1Agent.Api
 dotnet user-secrets set "Llm:Model" "qwen2.5:7b" --project src/B1Agent.Api
 
+# Option C: Google Gemini (has a free tier with a usage limit)
+dotnet user-secrets set "Llm:Endpoint" "https://generativelanguage.googleapis.com/v1beta/openai/" --project src/B1Agent.Api
+dotnet user-secrets set "Llm:Model" "gemini-3.5-flash-lite" --project src/B1Agent.Api
+dotnet user-secrets set "Llm:ApiKey" "..." --project src/B1Agent.Api
+
 dotnet run --project src/B1Agent.Api
 ```
 
 Open http://localhost:5080 and try the example questions.
+
+When the model's usage limit runs out, the page says so and answers what it can from the daily brief. Use a free tier
+with the demo data only: check the provider's data terms before connecting a real company, or set `Connections:Enabled` to `false`.
 
 Or with Docker, demo data plus Ollama, no keys at all:
 

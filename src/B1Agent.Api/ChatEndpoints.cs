@@ -15,6 +15,7 @@ public sealed record ChatRequest(List<ChatTurn> Messages);
 internal static class ChatEndpoints
 {
     private const string ModelUnavailable = "The language model is not available right now. Try again in a moment.";
+    private const string QuotaExceeded = "The language model has reached its usage limit. Try again later.";
 
     public static void MapChat(this RouteGroupBuilder api)
     {
@@ -28,7 +29,7 @@ internal static class ChatEndpoints
                 catch (Exception ex) when (LlmSetup.IsProviderFailure(ex, ct))
                 {
                     logger.LogError(ex, "The language model call failed");
-                    return Results.Problem(ModelUnavailable, statusCode: StatusCodes.Status502BadGateway);
+                    return Results.Problem(LlmSetup.IsQuotaExceeded(ex) ? QuotaExceeded : ModelUnavailable, statusCode: StatusCodes.Status502BadGateway);
                 }
             })).RequireRateLimiting("chat");
 
@@ -67,7 +68,7 @@ internal static class ChatEndpoints
         await using var source = updates.GetAsyncEnumerator(ct);
         while (true)
         {
-            var failed = false;
+            object? failure = null;
             try
             {
                 if (!await source.MoveNextAsync()) yield break;
@@ -75,12 +76,14 @@ internal static class ChatEndpoints
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogError(ex, "The answer stopped half way");
-                failed = true;
+                failure = LlmSetup.IsQuotaExceeded(ex)
+                    ? new { detail = QuotaExceeded, reason = "quota" }
+                    : new { detail = ModelUnavailable, reason = "unavailable" };
             }
 
-            if (failed)
+            if (failure is not null)
             {
-                yield return new SseItem<object>(new { detail = ModelUnavailable }, "error");
+                yield return new SseItem<object>(failure, "error");
                 yield break;
             }
 

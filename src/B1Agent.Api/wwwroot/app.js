@@ -689,15 +689,17 @@
       : "<p>No item is below its minimum stock.</p>"
   };
 
-  function answerOffline(text, topic) {
+  function answerOffline(text, topic, quota = false) {
     monitorIdle();
     if (topic && state.brief) {
       const el = addMessage("agent", BRIEF_ANSWERS[topic](state.brief) +
-        `<p class="source-note">From the daily brief. The chat model is offline here, so no language model was involved.</p>`);
+        `<p class="source-note">From the daily brief. ${
+          quota ? "The chat has reached its usage limit for now" : "The chat model is offline here"}, so no language model was involved.</p>`);
       renderTrace(text, { fromBrief: true });
       return el;
     }
-    const el = addMessage("notice", `<p>The chat model is offline on this server, so free questions, price checks and quotations are not available right now.${
+    const el = addMessage("notice", `<p>${
+      quota ? "The chat has reached its usage limit for now" : "The chat model is offline on this server"}, so free questions, price checks and quotations are not available right now.${
       state.brief ? " These are answered from the daily brief:" : ""}</p>`);
     if (state.brief) {
       const list = document.createElement("div");
@@ -793,7 +795,7 @@
         return;
       }
 
-      let body = null, written = "", used = [];
+      let body = null, failure = null, written = "", used = [];
       for await (const { type, data } of readEvents(res)) {
         if (request.signal.aborted) return;
         if (type === "tool") {
@@ -806,7 +808,7 @@
           clearTimeout(slow);
           pending.querySelector(".body").innerHTML = markdown(written);
         } else if (type === "done") body = data;
-        else if (type === "error") break;
+        else if (type === "error") { failure = data; break; }
       }
       if (request.signal.aborted) return;
       pending.remove();
@@ -814,6 +816,7 @@
         // Half an answer about money is worse than none, so it does not stay on screen.
         state.history.pop();
         highlightTools([]);
+        if (failure?.reason === "quota") { answerOffline(text, topic, true); return; }
         showError("The answer stopped half way. Nothing was changed in SAP.", text);
         return;
       }

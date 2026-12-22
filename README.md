@@ -35,6 +35,10 @@ It runs out of the box in **demo mode** with sample data, so no SAP installation
 
 ![A quotation proposal waiting for confirmation](docs/quotation.png)
 
+![The sales order prepared from the created quotation](docs/order.png)
+
+![A payment reminder draft, ready to copy](docs/reminder.png)
+
 ## How it works
 
 ```mermaid
@@ -82,7 +86,7 @@ is handled by `UseFunctionInvocation()` from Microsoft.Extensions.AI, capped at 
 - **Nothing is written without a person.** The model can only *prepare* a sales quotation. The proposal is stored
   server-side and shown as a card; it reaches SAP only through `POST /api/actions/{id}/confirm`, which no LLM tool can call.
   The write method lives on a separate interface (`ISapB1Writer`) that the tools never receive. Proposals expire,
-  and a double click cannot create two quotations.
+  and a double click cannot create two documents.
 - **Code does the maths.** Aging, credit, available-to-promise and reorder rules are pure functions in
   `Insights/Calculations.cs`, unit-tested on their own. The model receives finished numbers and verdicts.
 - **Business rules are configuration.** Overdue thresholds for Review/Block, default price list, quotation validity
@@ -142,7 +146,7 @@ daily brief, quotations) reads from that company, for that browser session only.
 
 - Credentials live only in server memory, inside that session's Service Layer client. They are never stored, logged
   or returned to the page. The B1 session is logged out on disconnect or after `Connections:IdleMinutes` idle.
-- **Read-only by default.** Quotations can be created only if "Allow creating sales quotations" was ticked, and still
+- **Read-only by default.** Quotations and orders can be created only if "Allow creating sales quotations and orders" was ticked, and still
   only after the user clicks Confirm on the proposal. A proposal is bound to the browser session and to the company
   it was priced against.
 - **SSRF protection for public deployments.** Only `https` Service Layer roots are accepted; every outgoing socket
@@ -163,7 +167,7 @@ dotnet user-secrets set "SapB1:AllowUntrustedCertificate" "true" --project src/B
 ```
 
 Use a dedicated B1 user for the agent, authorized to read the master data and documents above and to create
-sales quotations only. Works with SAP B1 on HANA and SQL Server (Service Layer v1). Incoming supply uses a Service
+sales quotations and sales orders only. Works with SAP B1 on HANA and SQL Server (Service Layer v1). Incoming supply uses a Service
 Layer `$crossjoin` on purchase order lines.
 
 Calculations that need many rows (aging, reorder, daily brief) page through Service Layer up to `SapB1:MaxScanRows`

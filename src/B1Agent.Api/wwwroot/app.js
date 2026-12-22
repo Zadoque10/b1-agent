@@ -6,6 +6,7 @@
   const PROMPTS = [
     { tag: "COLLECTIONS", q: "Who should I call first today about overdue invoices?", brief: "overdue" },
     { tag: "QUOTATION · YOU CONFIRM", q: "Prepare a quotation for Parameter Technology: 2 x A00001 and 20 x A00005." },
+    { tag: "PAYMENT REMINDER · NOT SENT", q: "Write a payment reminder to Microchips Semiconductor." },
     { tag: "CREDIT", q: "Can we accept a new order of $8,000 from Norm Thompson?" },
     { tag: "DELIVERY", q: "When can we ship 15 units of A00003?" },
     { tag: "PURCHASING", q: "What should I reorder this week, and how much?", brief: "reorder" },
@@ -89,7 +90,7 @@
   // ------------------------------------------------------------ Service Layer requests
   // The API returns the tools the model called and their arguments. From those we show the requests
   // ServiceLayerClient.cs builds for each tool. They are rebuilt here, not captured from the wire, so no status,
-  // row count or timing is shown for them; the only timing on screen is the measured round trip of /api/chat.
+  // row count or timing is shown for them; the only timing on screen is the measured round trip of the question.
   const lit = (s) => `'${String(s ?? "").trim().replaceAll("'", "''")}'`;
   const top = (n) => Math.min(20, Math.max(1, Math.trunc(Number(n)) || 10));
 
@@ -120,6 +121,7 @@
     get_item_price: (a) => [prices(a.itemCode), ...(a.cardCode ? [partner(a.cardCode)] : [])],
     get_daily_brief: () => [openDocs("Invoices"), lateOrders(), stockLevels(),
       `BusinessPartners?$select=${BP_FIELDS}&$filter=CardType eq 'cCustomer' and (CurrentAccountBalance gt 0 or OpenOrdersBalance gt 0)&$orderby=CardCode`],
+    draft_collection_email: (a) => [partner(a.cardCode), openDocs("Invoices", a.cardCode)],
     prepare_sales_quotation: (a) => [partner(a.cardCode),
       ...(Array.isArray(a.lines) ? a.lines : []).flatMap((l) => [prices(l?.itemCode), stock(l?.itemCode), incoming(l?.itemCode)]),
       openDocs("Invoices", a.cardCode)]
@@ -276,7 +278,7 @@
     $("sapWrites").textContent = c.writesAllowed ? (c.kind === "Demo" ? "Demo only" : "After you confirm") : "Read-only";
     if (customer) {
       $("connectedLabel").textContent = c.companyDB;
-      $("connectedSub").textContent = `${c.host} · ${c.writesAllowed ? "quotations allowed after confirmation" : "read-only"}`;
+      $("connectedSub").textContent = `${c.host} · ${c.writesAllowed ? "quotations and orders allowed after confirmation" : "read-only"}`;
     }
   }
 
@@ -444,23 +446,26 @@
   $("briefRetry").addEventListener("click", loadBrief);
   document.querySelectorAll("[data-ask]").forEach((b) => b.addEventListener("click", () => ask(b.dataset.ask)));
 
-  // ------------------------------------------------------------ quotation proposal
+  // ------------------------------------------------------------ quotation and order proposals
   function shipBadge(line) {
     if (line.canShipNow) return `<span class="ship now">ships now</span>`;
     if (line.fullQuantityDate) return `<span class="ship later">from ${esc(line.fullQuantityDate)}</span>`;
     return `<span class="ship short">short</span>`;
   }
 
-  function renderProposal(p, question) {
+  /** @param again What "Prepare it again" does once the proposal has expired. */
+  function renderProposal(p, again) {
+    const order = p.kind === "SalesOrder";
+    const doc = order ? "sales order" : "sales quotation";
     const el = document.createElement("div");
     el.className = "proposal";
     const expires = new Date(p.expiresAt);
     el.innerHTML = `
       <div class="proposal-head">
         <div>
-          <p class="eyebrow gold">SALES QUOTATION · <span class="proposal-status">AWAITING YOUR CONFIRMATION</span></p>
+          <p class="eyebrow gold">${doc.toUpperCase()} · <span class="proposal-status">AWAITING YOUR CONFIRMATION</span></p>
           <h3>${esc(p.cardName)}</h3>
-          <span class="sub">${esc(p.cardCode)} · valid until ${esc(p.validUntil)}</span>
+          <span class="sub">${esc(p.cardCode)} · ${order ? `from quotation #${esc(p.basedOn.docNum)} · deliver on ${esc(p.deliveryDate)}` : `valid until ${esc(p.validUntil)}`}</span>
         </div>
         <span class="verdict ${esc(p.creditVerdict)}">CREDIT · ${esc(p.creditVerdict).toUpperCase()}</span>
       </div>
@@ -475,12 +480,12 @@
       </table></div>
       <div class="proposal-total"><span>TOTAL BEFORE TAX</span><strong>${money2(p.total, p.currency)}</strong></div>
       ${p.creditReasons.length ? `<ul class="reasons">${p.creditReasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
-      <p class="proposal-target">${p.writesAllowed ? "Will be created in" : "Read-only connection to"} <b>${esc(p.target)}</b>${p.writesAllowed ? "" : ". Reconnect with “Allow creating sales quotations” to create it."}</p>
+      <p class="proposal-target">${p.writesAllowed ? "Will be created in" : "Read-only connection to"} <b>${esc(p.target)}</b>${p.writesAllowed ? "" : ". Reconnect with “Allow creating sales quotations and orders” to create it."}</p>
       <div class="proposal-actions">
         <button class="btn-green" type="button" data-act="confirm"${p.writesAllowed ? "" : " disabled"}>Confirm and create</button>
         <button class="btn-outline" type="button" data-act="cancel">Discard</button>
       </div>
-      <p class="proposal-foot">Nothing has been created yet. Prices from price list ${esc([...new Set(p.lines.map((l) => l.priceList))].join(", "))}. This proposal expires at ${expires.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p>`;
+      <p class="proposal-foot">${order ? "The order has not been created yet. Stock and credit were checked again just now." : "Nothing has been created yet."} Prices from price list ${esc([...new Set(p.lines.map((l) => l.priceList))].join(", "))}. This proposal expires at ${expires.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p>`;
 
     const actions = el.querySelector(".proposal-actions");
     const buttons = actions.querySelectorAll("[data-act]");
@@ -520,32 +525,71 @@
     const remember = (content) => { if (history === state.history) history.push({ role: "assistant", content }); };
 
     const created = (docNum) => {
-      finish("CREATED", `Created in ${p.target} as sales quotation #${docNum}.`);
-      remember(`(The user confirmed the proposal. Sales quotation ${docNum} was created in SAP B1.)`);
+      const done = finish("CREATED", `Created in ${p.target} as ${doc} #${docNum}.`);
+      remember(`(The user confirmed the proposal. The ${doc} ${docNum} was created in SAP B1.)`);
+      if (!order) offerOrder(done);
+    };
+    // A quotation the customer accepted becomes an order. That is a second document, so it gets its own card and Confirm.
+    const offerOrder = (done) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn-green";
+      b.textContent = "Create sales order";
+      const prepare = async () => {
+        el.querySelector(".order-error")?.remove();
+        b.disabled = true;
+        b.textContent = "Checking stock and credit…";
+        let problem = "Could not reach the server. Nothing was created.";
+        try {
+          const res = await fetch(`/api/actions/${encodeURIComponent(p.actionId)}/order`, { method: "POST" });
+          const body = await res.json().catch(() => ({}));
+          if (res.ok) {
+            b.remove();
+            const card = renderProposal(body, () => { card.remove(); done.appendChild(b); prepare(); });
+            el.after(card);
+            card.querySelector("[data-act=confirm]").focus({ preventScroll: true });
+            card.scrollIntoView({ block: "nearest" });
+            return;
+          }
+          problem = body.detail || "The order could not be prepared. Nothing was created.";
+        } catch { /* the message above */ }
+        finally {
+          b.disabled = false;
+          b.textContent = "Create sales order";
+        }
+        const note = document.createElement("p");
+        note.className = "proposal-done err order-error";
+        note.setAttribute("role", "alert");
+        note.textContent = problem;
+        done.after(note);
+        b.focus({ preventScroll: true });
+      };
+      b.addEventListener("click", prepare);
+      done.appendChild(b);
     };
     const expired = () => {
       if (!el.contains(actions)) return;
       finish("EXPIRED", "This proposal expired, so nothing was created. Prices and stock may have changed since.", true)
-        .appendChild(askButton("Prepare it again", question));
+        .appendChild(lineButton("Prepare it again", again));
     };
     const expiry = setTimeout(expired, Math.max(0, expires - Date.now()));
 
-    // It may exist in SAP, so Confirm is not offered again. The reference is in the quotation's remarks.
+    // It may exist in SAP, so Confirm is not offered again. The reference is in the document's remarks.
     const unknown = (detail) => finish("RESULT UNKNOWN", detail ||
-      `The quotation may or may not have been created. Look for "ref ${p.actionId}" in the quotation remarks in SAP before preparing another.`, true);
+      `The ${doc} may or may not have been created. Look for "ref ${p.actionId}" in its remarks in SAP before preparing another.`, true);
 
-    // The reply to a confirmation got lost. Ask the server what happened instead of inviting a second quotation.
+    // The reply to a confirmation got lost. Ask the server what happened instead of inviting a second document.
     const checkOutcome = async () => {
       try {
         const s = await getJson(`/api/actions/${encodeURIComponent(p.actionId)}`);
         if (s.created) created(s.created.docNum);
-        else if (s.status === "Pending") canRetry("The connection dropped before the result came back. Check the sales quotations in SAP before confirming again.");
+        else if (s.status === "Pending") canRetry(`The connection dropped before the result came back. Check the ${doc}s in SAP before confirming again.`);
         else if (s.status === "Unknown") unknown();
         else if (s.status === "Expired") expired();
         else if (s.status === "Cancelled") finish("DISCARDED", "Discarded. Nothing was created in SAP.");
         else unknown();
       } catch {
-        canRetry("Could not reach the server, so it is not clear whether the quotation was created. Check the sales quotations in SAP before confirming again.");
+        canRetry(`Could not reach the server, so it is not clear whether the ${doc} was created. Check the ${doc}s in SAP before confirming again.`);
       }
     };
 
@@ -559,7 +603,7 @@
         const res = await fetch(`/api/actions/${encodeURIComponent(p.actionId)}/${action}`, { method: "POST" });
         const body = await res.json().catch(() => ({}));
         // On 502 SAP rejected the document; the proposal is still pending, so the user can retry.
-        if (res.status === 502) canRetry(body.detail || "SAP rejected the quotation.");
+        if (res.status === 502) canRetry(body.detail || `SAP rejected the ${doc}.`);
         else if (!res.ok && expires <= Date.now()) expired();
         else if (!res.ok) {
           const now = await getJson(`/api/actions/${encodeURIComponent(p.actionId)}`).catch(() => ({}));
@@ -569,12 +613,37 @@
         else if (action === "confirm") created(body.docNum);
         else {
           finish("DISCARDED", "Discarded. Nothing was created in SAP.");
-          remember("(The user discarded the quotation proposal.)");
+          remember(`(The user discarded the ${doc} proposal.)`);
         }
       } catch {
         await checkOutcome();
       }
     }));
+    return el;
+  }
+
+  // ------------------------------------------------------------ payment reminder
+  function renderEmail(m) {
+    const el = document.createElement("div");
+    el.className = "proposal email";
+    el.innerHTML = `
+      <p class="eyebrow gold">PAYMENT REMINDER · DRAFT, NOT SENT</p>
+      <h3>${esc(m.cardName)}</h3>
+      <dl><dt>To</dt><dd>${m.to ? esc(m.to) : "No e-mail address in SAP for this customer"}</dd>
+        <dt>Subject</dt><dd>${esc(m.subject)}</dd><dt>Tone</dt><dd>${esc(m.tone)}</dd></dl>
+      <div class="email-body" tabindex="0" role="group" aria-label="E-mail text">${esc(m.body)}</div>
+      <div class="proposal-actions"><button class="btn-green" type="button">Copy the e-mail</button></div>
+      <p class="proposal-foot" role="status">This assistant cannot send e-mail. Copy the text, review it and send it yourself.</p>`;
+    el.querySelector("button").addEventListener("click", async () => {
+      const status = el.querySelector("[role=status]");
+      try {
+        await navigator.clipboard.writeText(`Subject: ${m.subject}\n\n${m.body}`);
+        status.textContent = "Copied, with the subject on the first line.";
+      } catch {
+        getSelection().selectAllChildren(el.querySelector(".email-body"));
+        status.textContent = "The browser did not allow copying. The text is selected: press Ctrl+C or Cmd+C.";
+      }
+    });
     return el;
   }
 
@@ -639,18 +708,38 @@
     return el;
   }
 
-  function askButton(label, question) {
+  const askButton = (label, question) => lineButton(label, () => ask(question));
+
+  function lineButton(label, onClick) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn-line";
     b.textContent = label;
-    b.addEventListener("click", () => ask(question));
+    b.addEventListener("click", onClick);
     return b;
   }
 
   function showError(message, question) {
     addMessage("error", `<p>${esc(message)}</p>`).querySelector(".body").appendChild(askButton("Try again", question));
     monitorIdle();
+  }
+
+  // The server sends events as "event: name", "data: json" and a blank line.
+  async function* readEvents(res) {
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += value;
+      let end;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const field = (name) => buffer.slice(0, end).split("\n").filter((l) => l.startsWith(name + ":")).map((l) => l.slice(name.length + 1).trimStart()).join("\n");
+        const event = { type: field("event"), data: JSON.parse(field("data")) };
+        buffer = buffer.slice(end + 2);
+        yield event;
+      }
+    }
   }
 
   function setBusy(busy) {
@@ -683,17 +772,16 @@
     const started = performance.now();
 
     try {
-      const res = await fetch("/api/chat", {
+      const res = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: state.history }),
         signal: request.signal
       });
-      const body = await res.json().catch(() => ({}));
-      if (request.signal.aborted) return;
-      pending.remove();
-
       if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (request.signal.aborted) return;
+        pending.remove();
         state.history.pop();
         if (res.status === 503) {
           await loadHealth();
@@ -705,6 +793,31 @@
         return;
       }
 
+      let body = null, written = "", used = [];
+      for await (const { type, data } of readEvents(res)) {
+        if (request.signal.aborted) return;
+        if (type === "tool") {
+          used.push(data);
+          highlightTools(used);
+          monCount.textContent = `${used.length} tool call${used.length === 1 ? "" : "s"} so far`;
+          if (!written) pending.querySelector(".thinking-text").textContent = "Reading the company's data…";
+        } else if (type === "text") {
+          written += data.text;
+          clearTimeout(slow);
+          pending.querySelector(".body").innerHTML = markdown(written);
+        } else if (type === "done") body = data;
+        else if (type === "error") break;
+      }
+      if (request.signal.aborted) return;
+      pending.remove();
+      if (!body) {
+        // Half an answer about money is worse than none, so it does not stay on screen.
+        state.history.pop();
+        highlightTools([]);
+        showError("The answer stopped half way. Nothing was changed in SAP.", text);
+        return;
+      }
+
       const calls = body.toolCalls || [];
       monitorShow(calls, performance.now() - started);
       state.history.push({ role: "assistant", content: body.reply });
@@ -712,7 +825,9 @@
         ? `<div class="calls" role="group" aria-label="Tools used">${calls.map((c) => `<span class="call"><b>${esc(c.name)}</b> ${esc(formatArgs(c.arguments))}</span>`).join("")}</div>`
         : "";
       const el = addMessage("agent", (markdown(body.reply) || "<p>The model returned an empty answer. Try rephrasing the question.</p>") + chips);
-      (body.pendingActions || []).forEach((p) => el.appendChild(renderProposal(p, text)));
+      (body.pendingActions || []).forEach((p) => el.appendChild(renderProposal(p, () => ask(text))));
+      (body.emailDrafts || []).forEach((m) => el.appendChild(renderEmail(m)));
+      el.style.animation = "none"; // it takes the place of the text already on screen
       if (el.getBoundingClientRect().top > innerHeight * .6) question.scrollIntoView({ block: "start" });
       highlightTools(calls);
       renderTrace(text, body);

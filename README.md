@@ -1,6 +1,6 @@
 # B1 Agent
 
-[![CI](https://github.com/OWNER/b1-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/b1-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/Zadoque10/b1-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Zadoque10/b1-agent/actions/workflows/ci.yml)
 
 A natural-language assistant for **SAP Business One**. Users ask in plain language
 ("Who should I call first about overdue invoices?", "When can we ship 15 units of A00003?",
@@ -103,7 +103,7 @@ is handled by `UseFunctionInvocation()` from Microsoft.Extensions.AI, capped at 
 Requirements: .NET 10 SDK, and either an OpenAI API key or [Ollama](https://ollama.com) running locally.
 
 ```bash
-git clone https://github.com/OWNER/b1-agent.git
+git clone https://github.com/Zadoque10/b1-agent.git
 cd b1-agent
 
 # Option A: OpenAI

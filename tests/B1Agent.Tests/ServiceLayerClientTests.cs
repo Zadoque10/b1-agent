@@ -211,6 +211,25 @@ public class ServiceLayerClientTests
         Assert.Contains("\"DocumentLines\":[{\"ItemCode\":\"A00001\",\"Quantity\":3,\"UnitPrice\":450,\"Currency\":\"USD\"}]", body);
     }
 
+    [Fact]
+    public async Task Sales_order_is_posted_as_a_copy_of_the_quotation_lines()
+    {
+        string? body = null;
+        var (client, handler) = Create(r =>
+        {
+            if (r.RequestUri!.AbsolutePath.EndsWith("/Login")) return FakeServiceLayerHandler.Json(LoginOk);
+            body = r.Content!.ReadAsStringAsync().Result;
+            return FakeServiceLayerHandler.Json("""{"DocEntry":91,"DocNum":3001}""", HttpStatusCode.Created);
+        });
+
+        var created = await client.CreateSalesOrderAsync(new SalesOrderDraft("C20000", 77, new DateOnly(2026, 10, 23), [new SalesOrderDraftLine(0, 3)], "ref abc"));
+
+        Assert.Equal(3001, created.DocNum);
+        Assert.EndsWith("/Orders", handler.Requests.Last().RequestUri!.AbsolutePath);
+        Assert.Contains("\"DocDueDate\":\"2026-10-23\"", body);
+        Assert.Contains("\"DocumentLines\":[{\"BaseType\":23,\"BaseEntry\":77,\"BaseLine\":0,\"Quantity\":3}]", body);
+    }
+
     private static readonly QuotationDraft Draft = new("C20000", new DateOnly(2026, 10, 23), [new QuotationDraftLine("A00001", 3, 450m, "USD")], "ref abc");
 
     public static TheoryData<string> AmbiguousAnswers => ["timeout", "dropped", "gateway", "garbage"];

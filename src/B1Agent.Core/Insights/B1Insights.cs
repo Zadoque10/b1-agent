@@ -23,6 +23,13 @@ public sealed class B1Insights(ISapB1Client sap, IOptions<PolicyOptions> policy,
         return Calculations.Credit(bp, invoices, orderAmount, Policy);
     }
 
+    /// <returns>The customer (null when the code does not exist) and the draft (null when nothing is overdue).</returns>
+    public async Task<(BusinessPartnerDetail? Customer, CollectionEmail? Email)> DraftCollectionEmailAsync(string cardCode, CancellationToken ct = default)
+    {
+        var bp = await sap.GetBusinessPartnerAsync(cardCode, ct);
+        return bp is null ? (null, null) : (bp, CollectionEmails.Draft(bp, await sap.GetAllOpenInvoicesAsync(bp.CardCode, ct), Policy));
+    }
+
     /// <returns>Null when the item does not exist.</returns>
     public async Task<Availability?> CheckAvailabilityAsync(string itemCode, decimal quantity, string? warehouseCode, CancellationToken ct = default)
     {

@@ -61,32 +61,7 @@ api.MapGet("/health", (SapDataSource source, LlmOptions llm) => Results.Ok(new
 api.MapGet("/tools", (B1Tools tools) =>
     tools.AsAITools().Select(t => new { t.Name, t.Description }));
 
-api.MapPost("/chat", async (ChatRequest request, IServiceProvider services, ILogger<Program> logger, CancellationToken ct) =>
-{
-    if (request.Messages is not { Count: > 0 } || request.Messages.Any(m => m is not { Role: not null, Content: not null }) || !string.Equals(request.Messages[^1].Role, "user", StringComparison.OrdinalIgnoreCase))
-        return Results.Problem("Send at least one message, and the last one must have role 'user'.", statusCode: 400);
-
-    // The agent needs an IChatClient, which is only registered once an LLM is configured.
-    if (services.GetService<IChatClient>() is null)
-        return Results.Problem(
-            "No LLM configured. Set Llm:ApiKey (OpenAI) or Llm:Endpoint (e.g. Ollama at http://localhost:11434/v1). See README.",
-            statusCode: 503);
-
-    try
-    {
-        var agent = services.GetRequiredService<B1ChatAgent>();
-        return Results.Ok(await agent.AskAsync(request.Messages, ct));
-    }
-    catch (ArgumentException ex)
-    {
-        return Results.Problem(ex.Message, statusCode: 400);
-    }
-    catch (Exception ex) when (LlmSetup.IsProviderFailure(ex, ct))
-    {
-        logger.LogError(ex, "The language model call failed");
-        return Results.Problem("The language model is not available right now. Try again in a moment.", statusCode: 502);
-    }
-}).RequireRateLimiting("chat");
+api.MapChat();
 
 // Deterministic overview: no LLM involved, so it works even before a model is configured.
 api.MapGet("/brief", (B1Insights insights, CancellationToken ct) =>
@@ -132,9 +107,11 @@ actions.MapPost("/{id}/confirm", (string id, QuotationService quotations, Cancel
 actions.MapPost("/{id}/cancel", (string id, QuotationService quotations) =>
     SapResults.From(() => Task.FromResult(Results.Ok(quotations.Cancel(id)))));
 
-app.Run();
+// The next step after a created quotation. It only prepares the order: creating it is another confirmation.
+actions.MapPost("/{id}/order", (string id, QuotationService quotations, CancellationToken ct) =>
+    SapResults.From(async () => Results.Ok(await quotations.PrepareOrderAsync(id, ct))));
 
-public sealed record ChatRequest(List<ChatTurn> Messages);
+app.Run();
 
 public sealed record DataSourceView(string Kind, string Label, bool WritesAllowed, string? Host, string? CompanyDB, bool ConnectionsEnabled, bool Closed = false)
 {

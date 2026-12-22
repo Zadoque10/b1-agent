@@ -22,7 +22,9 @@ public sealed class DemoSapB1Client : ISapB1Client, ISapB1Writer
     private readonly ConcurrentDictionary<int, QuotationDraft> _quotations = new();
     private readonly TimeProvider _time;
     private readonly DateOnly _seedDate;
+    private readonly ConcurrentDictionary<int, SalesOrderDraft> _createdOrders = new();
     private int _nextQuotation = 2000;
+    private int _nextOrder = 3000;
 
     public DemoSapB1Client(TimeProvider time)
     {
@@ -155,6 +157,7 @@ public sealed class DemoSapB1Client : ISapB1Client, ISapB1Writer
 
     /// <summary>Quotations "created" in the demo company, for tests and the UI.</summary>
     public IReadOnlyDictionary<int, QuotationDraft> CreatedQuotations => _quotations;
+    public IReadOnlyDictionary<int, SalesOrderDraft> CreatedOrders => _createdOrders;
 
     public Task<IReadOnlyList<BusinessPartnerSummary>> SearchBusinessPartnersAsync(string query, int top, CancellationToken ct = default) =>
         Done<IReadOnlyList<BusinessPartnerSummary>>(_partners
@@ -230,6 +233,15 @@ public sealed class DemoSapB1Client : ISapB1Client, ISapB1Writer
     {
         var docNum = Interlocked.Increment(ref _nextQuotation);
         _quotations[docNum] = draft;
+        return Task.FromResult(new CreatedDocument(DocEntry: docNum + 5_000, DocNum: docNum));
+    }
+
+    // Kept apart from the sample orders: every visitor shares this company, so one visitor's order must not
+    // change the figures another one sees.
+    public Task<CreatedDocument> CreateSalesOrderAsync(SalesOrderDraft draft, CancellationToken ct = default)
+    {
+        var docNum = Interlocked.Increment(ref _nextOrder);
+        _createdOrders[docNum] = draft;
         return Task.FromResult(new CreatedDocument(DocEntry: docNum + 5_000, DocNum: docNum));
     }
 

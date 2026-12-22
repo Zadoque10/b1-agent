@@ -77,4 +77,14 @@ public sealed record QuotationDraft(
 
 public sealed record QuotationDraftLine(string ItemCode, decimal Quantity, decimal UnitPrice, string Currency);
 
+/// <summary>A sales order copied from a quotation that already exists in SAP, so prices and terms come from it.</summary>
+public sealed record SalesOrderDraft(
+    string CardCode,
+    int QuotationDocEntry,
+    DateOnly DeliveryDate,
+    IReadOnlyList<SalesOrderDraftLine> Lines,
+    string Comments);
+
+public sealed record SalesOrderDraftLine(int QuotationLine, decimal Quantity);
+
 public sealed record CreatedDocument(int DocEntry, int DocNum);

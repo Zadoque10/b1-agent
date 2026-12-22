@@ -90,7 +90,7 @@ public class ToolsAndMappingTests
     public void Exposes_tools_with_descriptions_and_none_that_writes_to_SAP()
     {
         var tools = Tools().AsAITools();
-        Assert.Equal(14, tools.Count);
+        Assert.Equal(15, tools.Count);
         Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Description)));
         Assert.DoesNotContain(tools, t => t.Name.StartsWith("create") || t.Name.StartsWith("update") ||
                                           t.Name.StartsWith("delete") || t.Name.Contains("confirm"));

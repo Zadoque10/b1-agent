@@ -49,6 +49,8 @@ public interface ISapB1Client
 public interface ISapB1Writer
 {
     Task<CreatedDocument> CreateSalesQuotationAsync(QuotationDraft draft, CancellationToken ct = default);
+
+    Task<CreatedDocument> CreateSalesOrderAsync(SalesOrderDraft draft, CancellationToken ct = default);
 }
 
 public class ServiceLayerException(string message, int? statusCode = null, Exception? inner = null)

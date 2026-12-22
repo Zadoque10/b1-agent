@@ -25,4 +25,5 @@ internal sealed class ClosedSapClient(ConnectionInfo info) : ISapB1Client, ISapB
     public Task<ItemPricing?> GetItemPricingAsync(string itemCode, CancellationToken ct = default) => Closed<ItemPricing?>();
     public Task<IReadOnlyList<BusinessPartnerDetail>> GetCustomersWithExposureAsync(CancellationToken ct = default) => Closed<IReadOnlyList<BusinessPartnerDetail>>();
     public Task<CreatedDocument> CreateSalesQuotationAsync(QuotationDraft draft, CancellationToken ct = default) => Closed<CreatedDocument>();
+    public Task<CreatedDocument> CreateSalesOrderAsync(SalesOrderDraft draft, CancellationToken ct = default) => Closed<CreatedDocument>();
 }

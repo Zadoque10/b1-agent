@@ -21,6 +21,7 @@ namespace B1Agent.Core.Agent;
 public sealed class B1Tools(ISapB1Client sap, B1Insights insights, QuotationService quotations, ILogger<B1Tools> logger)
 {
     public const string PrepareQuotationTool = "prepare_sales_quotation";
+    public const string CollectionEmailTool = "draft_collection_email";
 
     [Description("Search customers, suppliers and leads by part of their name or code. Use this to find the CardCode before calling other tools.")]
     public Task<object> SearchBusinessPartners(
@@ -148,6 +149,17 @@ public sealed class B1Tools(ISapB1Client sap, B1Insights insights, QuotationServ
     public Task<object> GetDailyBrief(CancellationToken ct = default) =>
         Run(nameof(GetDailyBrief), async () => await insights.GetDailyBriefAsync(ct));
 
+    [Description("Draft a payment reminder e-mail to one customer, listing their overdue invoices. The user sees the full draft and copies it: this does NOT send anything.")]
+    public Task<object> DraftCollectionEmail(
+        [Description("Exact CardCode of the customer")] string cardCode,
+        CancellationToken ct = default) =>
+        Run(nameof(DraftCollectionEmail), async () =>
+        {
+            var (customer, email) = await insights.DraftCollectionEmailAsync(cardCode, ct);
+            if (customer is null) return $"No business partner with code '{cardCode}'.";
+            return (object?)email ?? $"{customer.CardName} has no overdue invoices, so there is nothing to collect.";
+        });
+
     // ---------------------------------------------------------------- proposal (needs human confirmation)
 
     [Description("Prepare a sales quotation with prices from the customer's price list, stock availability and a credit check. " +
@@ -184,6 +196,7 @@ public sealed class B1Tools(ISapB1Client sap, B1Insights insights, QuotationServ
         AIFunctionFactory.Create(GetReorderSuggestions, "get_reorder_suggestions"),
         AIFunctionFactory.Create(GetItemPrice, "get_item_price"),
         AIFunctionFactory.Create(GetDailyBrief, "get_daily_brief"),
+        AIFunctionFactory.Create(DraftCollectionEmail, CollectionEmailTool),
         AIFunctionFactory.Create(PrepareSalesQuotation, PrepareQuotationTool)
     ];
 

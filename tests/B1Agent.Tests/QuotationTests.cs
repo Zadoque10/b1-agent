@@ -6,10 +6,7 @@ using B1Agent.Core.Actions;
 using B1Agent.Core.Agent;
 using B1Agent.Core.Connections;
 using B1Agent.Core.SapB1;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace B1Agent.Tests;
 
@@ -211,33 +208,20 @@ public class QuotationTests
             Attempts++;
             return Task.FromException<CreatedDocument>(failure);
         }
+
+        public Task<CreatedDocument> CreateSalesOrderAsync(SalesOrderDraft draft, CancellationToken ct = default)
+        {
+            Attempts++;
+            return Task.FromException<CreatedDocument>(failure);
+        }
     }
-
-    private static WebApplicationFactory<Program> AppWith(IChatClient llm) =>
-        new TestApp().WithWebHostBuilder(b => b.ConfigureTestServices(s =>
-        {
-            s.AddChatClient(llm).UseFunctionInvocation();
-            s.AddScoped<B1ChatAgent>();
-        }));
-
-    // The session cookie is Secure, so the test client talks https.
-    private static HttpClient Browser(WebApplicationFactory<Program> app) =>
-        app.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
-
-    private static ScriptedChatClient QuoteFor(string card) => new(
-        ScriptedChatClient.ToolCall(B1Tools.PrepareQuotationTool, new()
-        {
-            ["cardCode"] = card,
-            ["lines"] = new[] { new { itemCode = "C00007", quantity = 10 } }
-        }),
-        ScriptedChatClient.Text("Ready for your review."));
 
     [Fact]
     public async Task Confirm_endpoint_creates_the_quotation_once_and_only_for_the_session_that_asked()
     {
-        await using var app = AppWith(QuoteFor("C42000"));
-        var browser = Browser(app);
-        var other = Browser(app);
+        await using var app = TestChat.AppWith(TestChat.QuoteFor("C42000"));
+        var browser = TestChat.Browser(app);
+        var other = TestChat.Browser(app);
 
         var chat = await browser.PostAsJsonAsync("/api/chat", new { messages = new[] { new { role = "user", content = "Quote 10 C00007 for Mashina" } } });
         var reply = await chat.Content.ReadFromJsonAsync<JsonElement>();

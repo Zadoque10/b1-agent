@@ -195,35 +195,50 @@ public sealed class ServiceLayerClient : ISapB1Client, ISapB1Writer, IAsyncDispo
 
     // ---------------------------------------------------------------- the one write
 
-    public async Task<CreatedDocument> CreateSalesQuotationAsync(QuotationDraft draft, CancellationToken ct = default)
-    {
-        var body = new
+    public Task<CreatedDocument> CreateSalesQuotationAsync(QuotationDraft draft, CancellationToken ct = default) =>
+        CreateDocumentAsync("Quotations", "sales quotation", draft.CardCode, new
         {
             draft.CardCode,
             DocDueDate = SlMapper.FormatDate(draft.ValidUntil),
             draft.Comments,
             // Without its currency, SAP would read the price in the customer's default one.
             DocumentLines = draft.Lines.Select(l => new { l.ItemCode, l.Quantity, l.UnitPrice, Currency = string.IsNullOrEmpty(l.Currency) ? null : l.Currency }).ToList()
-        };
+        }, ct);
 
+    public Task<CreatedDocument> CreateSalesOrderAsync(SalesOrderDraft draft, CancellationToken ct = default) =>
+        CreateDocumentAsync("Orders", "sales order", draft.CardCode, new
+        {
+            draft.CardCode,
+            DocDueDate = SlMapper.FormatDate(draft.DeliveryDate),
+            draft.Comments,
+            // Referring to the quotation lines makes SAP copy item, price and currency from them and close the quotation,
+            // the same as "Copy To > Sales Order" in the B1 client.
+            DocumentLines = draft.Lines.Select(l => new { BaseType = QuotationObjectType, BaseEntry = draft.QuotationDocEntry, BaseLine = l.QuotationLine, l.Quantity }).ToList()
+        }, ct);
+
+    /// <summary>SAP's object code for sales quotations, used when a document is based on one.</summary>
+    private const int QuotationObjectType = 23;
+
+    private async Task<CreatedDocument> CreateDocumentAsync(string resource, string kind, string cardCode, object body, CancellationToken ct)
+    {
         // Log in first, so that a login problem is reported as what it is: nothing was sent yet.
         await EnsureSessionAsync(ct);
 
         SlCreated created;
         try
         {
-            created = (await SendAsync<SlCreated>(() => new HttpRequestMessage(HttpMethod.Post, "Quotations")
+            created = (await SendAsync<SlCreated>(() => new HttpRequestMessage(HttpMethod.Post, resource)
             {
                 Content = JsonContent.Create(body, options: WriteJson)
-            }, "POST Quotations", notFoundIsNull: false, ct))!;
+            }, $"POST {resource}", notFoundIsNull: false, ct))!;
         }
         catch (Exception ex) when (!IsRefusal(ex))
         {
-            _logger.LogError(ex, "No usable answer to POST Quotations for {CardCode}; the quotation may exist", draft.CardCode);
-            throw new WriteOutcomeUnknownException("SAP Business One did not confirm whether the quotation was created.", ex);
+            _logger.LogError(ex, "No usable answer to POST {Resource} for {CardCode}; the {Kind} may exist", resource, cardCode, kind);
+            throw new WriteOutcomeUnknownException($"SAP Business One did not confirm whether the {kind} was created.", ex);
         }
 
-        _logger.LogInformation("Created sales quotation {DocNum} for {CardCode}", created.DocNum, draft.CardCode);
+        _logger.LogInformation("Created {Kind} {DocNum} for {CardCode}", kind, created.DocNum, cardCode);
         return new CreatedDocument(created.DocEntry, created.DocNum);
     }
 

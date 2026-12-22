@@ -27,6 +27,8 @@ It runs out of the box in **demo mode** with sample data, so no SAP installation
 | Purchasing | "What should I reorder this week?" | Items whose projected stock (in stock - committed + on order) is under the item's minimum, with a quantity up to the maximum |
 | Sales rep | "What does Parameter Technology pay for A00005?" | Price from the customer's price list, falling back to the default list |
 | Sales rep | "Quote 2 x A00001 and 20 x A00005 for Parameter Technology" | Prepares a sales quotation with prices, stock per line and the credit verdict. **It is only created in SAP when the user clicks Confirm** |
+| Sales rep | (after the quotation is created) "Create sales order" | Checks stock and credit again and prepares the order copied from the quotation, with a delivery date every line can meet. Refused when credit is blocked. **Also needs its own Confirm** |
+| Finance / collections | "Write a payment reminder to Microchips" | A reminder listing each overdue invoice, friendlier or firmer by age. The text and amounts come from C#, not the model. **Copied by the user, never sent** |
 | Manager | (opens the page) | **Daily brief**: overdue receivables by age, late sales orders, items below minimum, customers over limit. No LLM needed |
 
 ![Daily brief](docs/brief.png)
@@ -72,6 +74,7 @@ is handled by `UseFunctionInvocation()` from Microsoft.Extensions.AI, capped at 
 | `get_reorder_suggestions` | Items below minimum stock and how much to buy |
 | `get_item_price` | Unit price from the customer's price list |
 | `get_daily_brief` | The overview above, for "how are we doing today?" |
+| `draft_collection_email` | A payment reminder for one customer's overdue invoices. Sends nothing |
 | `prepare_sales_quotation` | A quotation **proposal**. Creates nothing; the user confirms in the UI |
 
 ### Design decisions
@@ -172,10 +175,12 @@ Service Layer SQL query instead.
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/api/chat` | `{ "messages": [{ "role": "user", "content": "..." }] }` → `{ "reply": "...", "toolCalls": [...] }` |
+| `POST` | `/api/chat/stream` | The same request, answered as server-sent events: `text` and `tool` while the model works, then `done` with the full reply, or `error` |
 | `GET` | `/api/tools` | Tool names and descriptions sent to the model |
 | `GET` | `/api/brief` | Daily brief (no LLM involved) |
 | `GET` | `/api/actions/{id}` | A proposal and its status |
-| `POST` | `/api/actions/{id}/confirm` | Creates the proposed quotation in SAP. Called by the user's click, never by the model |
+| `POST` | `/api/actions/{id}/confirm` | Creates the proposed quotation or order in SAP. Called by the user's click, never by the model |
+| `POST` | `/api/actions/{id}/order` | Prepares a sales order from a created quotation. Creates nothing until that order is confirmed |
 | `POST` | `/api/actions/{id}/cancel` | Discards a proposal |
 | `GET` | `/api/health` | Data source mode and LLM configuration |
 
@@ -206,10 +211,7 @@ including what the model receives back from each tool.
 
 ## Roadmap
 
-- Sales orders from a confirmed quotation, with the same confirmation step
 - Special prices and discount groups in pricing
-- Collection e-mail drafts per customer from the aging report
-- Streaming responses
 - Authentication and per-user B1 authorizations; persistent proposal store (Redis/SQL) for multiple instances
 
 ## Author

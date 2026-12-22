@@ -18,10 +18,14 @@ public sealed record QuotationProposalLine(
     bool CanShipNow,
     DateOnly? FullQuantityDate);
 
+public enum ProposalKind { SalesQuotation, SalesOrder }
+
 /// <summary>
-/// A sales quotation the agent has prepared but not created. It only reaches SAP when a person confirms it
-/// through the API; the model has no tool that can do that.
+/// A sales document that was prepared but not created: a quotation the agent proposed, or the order that follows a
+/// created quotation. It only reaches SAP when a person confirms it through the API; the model has no tool for that.
 /// </summary>
+/// <param name="BasedOn">For an order: the quotation it is copied from.</param>
+/// <param name="DeliveryDate">For an order: the first date on which every line can ship.</param>
 public sealed record QuotationProposal(
     string ActionId,
     string CardCode,
@@ -34,7 +38,10 @@ public sealed record QuotationProposal(
     IReadOnlyList<string> CreditReasons,
     DateTimeOffset ExpiresAt,
     string Target,
-    bool WritesAllowed);
+    bool WritesAllowed,
+    ProposalKind Kind = ProposalKind.SalesQuotation,
+    CreatedDocument? BasedOn = null,
+    DateOnly? DeliveryDate = null);
 
 /// <summary><c>Unknown</c>: it was sent to SAP but no answer came back, so it may exist and must not be sent again.</summary>
 public enum ActionStatus { Pending, Confirmed, Cancelled, Expired, Unknown }
@@ -46,6 +53,9 @@ public sealed record ActionState(QuotationProposal Proposal, ActionStatus Status
 
     /// <summary>The SAP company it was priced against. It can only be created in that same company.</summary>
     internal string SourceId { get; init; } = "";
+
+    /// <summary>For a created quotation: the order proposal prepared from it.</summary>
+    internal string? OrderActionId { get; init; }
 }
 
 public sealed class ActionException(string message) : Exception(message);
@@ -65,6 +75,28 @@ public sealed class PendingActionStore(TimeProvider time)
         _actions[proposal.ActionId] = new ActionState(proposal, ActionStatus.Pending, null) { Owner = owner, SourceId = sourceId };
     }
 
+    /// <summary>
+    /// Stores an order proposal, allowing a single live one per quotation: a second click returns the first proposal,
+    /// and a quotation that already became an order cannot become another.
+    /// </summary>
+    public QuotationProposal AddOrder(string quotationActionId, QuotationProposal order, string owner, string sourceId)
+    {
+        lock (_gate)
+        {
+            var quotation = Get(quotationActionId, owner) ?? throw new ActionException("This quotation is no longer available here. Create the order from it in SAP B1.");
+            if (quotation.OrderActionId is { } existingId && Get(existingId, owner) is { } existing)
+            {
+                if (existing.Status == ActionStatus.Pending) return existing.Proposal;
+                if (existing.Status == ActionStatus.Unknown) throw new ActionException(QuotationService.CheckSapFirst(existing.Proposal));
+                if (existing.Status == ActionStatus.Confirmed) throw new ActionException("A sales order was already created from this quotation.");
+            }
+
+            Add(order, owner, sourceId);
+            _actions[quotationActionId] = quotation with { OrderActionId = order.ActionId };
+            return order;
+        }
+    }
+
     /// <returns>The proposal, or null when it does not exist or belongs to another session.</returns>
     public ActionState? Get(string actionId, string owner)
     {
@@ -75,7 +107,7 @@ public sealed class PendingActionStore(TimeProvider time)
     }
 
     /// <summary>
-    /// Moves a pending proposal to "in progress" exactly once, so a double click cannot create two quotations.
+    /// Moves a pending proposal to "in progress" exactly once, so a double click cannot create two documents.
     /// The caller must then call <see cref="Complete"/>, <see cref="Release"/> or <see cref="MarkUnknown"/>.
     /// </summary>
     public QuotationProposal Claim(string actionId, string owner, string sourceId)
@@ -117,7 +149,7 @@ public sealed class PendingActionStore(TimeProvider time)
     {
         if (state.Status == ActionStatus.Pending) return;
         throw new ActionException(state.Status == ActionStatus.Unknown
-            ? QuotationService.CheckSapFirst(state.Proposal.ActionId)
+            ? QuotationService.CheckSapFirst(state.Proposal)
             : $"This proposal is already {state.Status.ToString().ToLowerInvariant()}.");
     }
 
@@ -131,7 +163,7 @@ public sealed class PendingActionStore(TimeProvider time)
 
 public sealed record QuotationLineRequest(string ItemCode, decimal Quantity);
 
-/// <summary>Builds quotation proposals (read-only) and, on human confirmation, creates them in SAP.</summary>
+/// <summary>Builds quotation and order proposals (read-only) and, on human confirmation, creates them in SAP.</summary>
 public sealed class QuotationService(
     SapDataSource source,
     B1Insights insights,
@@ -178,7 +210,7 @@ public sealed class QuotationService(
         var credit = await insights.CheckCreditAsync(bp.CardCode, total, ct);
 
         var proposal = new QuotationProposal(
-            ActionId: Guid.NewGuid().ToString("N")[..12],
+            ActionId: NewActionId(),
             bp.CardCode, bp.CardName,
             insights.Today.AddDays(policy.Value.QuotationValidityDays),
             lines, total, lines[0].Currency,
@@ -191,6 +223,49 @@ public sealed class QuotationService(
         return proposal;
     }
 
+    /// <summary>
+    /// Prepares the sales order for a quotation created here. Stock and credit are checked again, because an order
+    /// commits both and either may have changed. Called by the API when a person asks for it; creates nothing.
+    /// </summary>
+    public async Task<QuotationProposal> PrepareOrderAsync(string quotationActionId, CancellationToken ct = default)
+    {
+        var state = store.Get(quotationActionId, Owner)
+                    ?? throw new ActionException("This quotation is no longer available here. Create the order from it in SAP B1.");
+        if (state.SourceId != source.Id)
+            throw new ActionException("This quotation belongs to a different SAP company.");
+        var quotation = state.Proposal;
+        if (quotation.Kind != ProposalKind.SalesQuotation || state.Status != ActionStatus.Confirmed || state.Created is not { } created)
+            throw new ActionException("Only a quotation that was created in SAP can become a sales order.");
+
+        var credit = await insights.CheckCreditAsync(quotation.CardCode, quotation.Total, ct);
+        if (credit?.Verdict == nameof(CreditVerdict.Block))
+            throw new ActionException($"Credit check: Block. {string.Join(" ", credit.Reasons)} Release the customer's credit in SAP B1 before ordering.");
+
+        var lines = new List<QuotationProposalLine>();
+        foreach (var line in quotation.Lines)
+        {
+            var promised = lines.Where(l => l.ItemCode == line.ItemCode).Sum(l => l.Quantity);
+            var availability = await insights.CheckAvailabilityAsync(line.ItemCode, promised + line.Quantity, null, ct);
+            if (availability is not { FullQuantityDate: not null })
+                throw new ActionException($"{line.ItemName} ({line.ItemCode}): stock and open purchase orders do not cover {promised + line.Quantity:0.##} units, so there is no delivery date to promise. Order more stock first.");
+            lines.Add(line with { AvailableNow = availability.AvailableNow, CanShipNow = availability.CanShipNow, FullQuantityDate = availability.FullQuantityDate });
+        }
+
+        var order = quotation with
+        {
+            ActionId = NewActionId(),
+            Kind = ProposalKind.SalesOrder,
+            BasedOn = created,
+            DeliveryDate = lines.Max(l => l.FullQuantityDate),
+            Lines = lines,
+            CreditVerdict = credit?.Verdict ?? "Unknown",
+            CreditReasons = credit?.Reasons ?? [],
+            ExpiresAt = time.GetUtcNow().AddMinutes(policy.Value.ProposalLifetimeMinutes),
+            WritesAllowed = source.WritesAllowed
+        };
+        return store.AddOrder(quotationActionId, order, Owner, source.Id);
+    }
+
     /// <summary>Called by the API when a person clicks Confirm. Never exposed as an LLM tool.</summary>
     public async Task<CreatedDocument> ConfirmAsync(string actionId, CancellationToken ct = default)
     {
@@ -201,21 +276,14 @@ public sealed class QuotationService(
         var proposal = store.Claim(actionId, Owner, source.Id);
         try
         {
-            var draft = new QuotationDraft(
-                proposal.CardCode,
-                proposal.ValidUntil,
-                proposal.Lines.Select(l => new QuotationDraftLine(l.ItemCode, l.Quantity, l.UnitPrice, l.Currency)).ToList(),
-                $"Prepared by B1 Agent and confirmed by a user (ref {proposal.ActionId}).");
-
-            // Not the request's token: closing the browser tab must not abandon a write that is already on its way.
-            var created = await source.Writer.CreateSalesQuotationAsync(draft, CancellationToken.None);
+            var created = await CreateAsync(proposal);
             store.Complete(actionId, created);
             return created;
         }
         catch (WriteOutcomeUnknownException)
         {
             store.MarkUnknown(actionId);
-            throw new ActionException(CheckSapFirst(actionId));
+            throw new ActionException(CheckSapFirst(proposal));
         }
         catch
         {
@@ -224,10 +292,26 @@ public sealed class QuotationService(
         }
     }
 
-    // The reference is written to the quotation's Remarks, so the user can find it in SAP B1.
-    internal static string CheckSapFirst(string actionId) =>
-        $"SAP did not answer, so the quotation may or may not have been created. Look for \"ref {actionId}\" in the quotation remarks " +
-        "in SAP B1 before asking for a new one.";
+    // No request token here: closing the browser tab must not abandon a write that is already on its way.
+    private Task<CreatedDocument> CreateAsync(QuotationProposal p)
+    {
+        var comments = $"Prepared by B1 Agent and confirmed by a user (ref {p.ActionId}).";
+        return p is { Kind: ProposalKind.SalesOrder, BasedOn: { } quotation, DeliveryDate: { } delivery }
+            ? source.Writer.CreateSalesOrderAsync(new SalesOrderDraft(p.CardCode, quotation.DocEntry, delivery,
+                p.Lines.Select((l, i) => new SalesOrderDraftLine(i, l.Quantity)).ToList(), comments), CancellationToken.None)
+            : source.Writer.CreateSalesQuotationAsync(new QuotationDraft(p.CardCode, p.ValidUntil,
+                p.Lines.Select(l => new QuotationDraftLine(l.ItemCode, l.Quantity, l.UnitPrice, l.Currency)).ToList(), comments), CancellationToken.None);
+    }
+
+    private static string NewActionId() => Guid.NewGuid().ToString("N")[..12];
+
+    // The reference is written to the document's Remarks, so the user can find it in SAP B1.
+    internal static string CheckSapFirst(QuotationProposal p)
+    {
+        var document = p.Kind == ProposalKind.SalesOrder ? "sales order" : "quotation";
+        return $"SAP did not answer, so the {document} may or may not have been created. Look for \"ref {p.ActionId}\" in the {document} remarks " +
+               "in SAP B1 before asking for a new one.";
+    }
 
     public ActionState Cancel(string actionId) => store.Cancel(actionId, Owner);
 

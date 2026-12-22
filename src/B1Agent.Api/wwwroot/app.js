@@ -5,10 +5,10 @@
 
   const PROMPTS = [
     { tag: "COLLECTIONS", q: "Who should I call first today about overdue invoices?", brief: "overdue" },
+    { tag: "QUOTATION · YOU CONFIRM", q: "Prepare a quotation for Parameter Technology: 2 x A00001 and 20 x A00005." },
     { tag: "CREDIT", q: "Can we accept a new order of $8,000 from Norm Thompson?" },
     { tag: "DELIVERY", q: "When can we ship 15 units of A00003?" },
     { tag: "PURCHASING", q: "What should I reorder this week, and how much?", brief: "reorder" },
-    { tag: "QUOTATION", q: "Prepare a quotation for Parameter Technology: 2 x A00001 and 20 x A00005." },
     { tag: "PRICING", q: "What price does Parameter Technology pay for the Rainbow Color Printer 7.5?" }
   ];
 
@@ -17,7 +17,7 @@
     PROMPTS[0],
     { tag: "CREDIT", q: "Which customers are over their credit limit, and what do they owe?", brief: "credit" },
     { tag: "DELIVERY", q: "Which sales orders are late?", brief: "late" },
-    PROMPTS[3]
+    PROMPTS.find((p) => p.brief === "reorder")
   ];
 
   const state = { history: [], request: null, prompts: PROMPTS, featured: 0, health: null, brief: null, tools: [] };
@@ -163,43 +163,6 @@
     $("monTime").textContent = `Answered in ${(elapsedMs / 1000).toFixed(1)} s`;
   }
 
-  // ------------------------------------------------------------ title reveal
-  function revealTitle(el) {
-    // Screen readers get the sentence once, not letter by letter.
-    const spoken = document.createElement("span");
-    spoken.className = "sr-only";
-    spoken.textContent = el.textContent;
-    const visual = document.createElement("span");
-    visual.setAttribute("aria-hidden", "true");
-    visual.append(...el.childNodes);
-    el.append(spoken, visual);
-    let delay = 0;
-    const walk = (node) => {
-      [...node.childNodes].forEach((child) => {
-        if (child.nodeType === Node.TEXT_NODE) {
-          // Letters animate one by one, but each word stays in a no-wrap box so lines only break between words.
-          const frag = document.createDocumentFragment();
-          child.textContent.split(/( )/).forEach((part) => {
-            if (part === "") return;
-            if (part === " ") { const sp = document.createElement("span"); sp.className = "sp"; frag.appendChild(sp); return; }
-            const word = document.createElement("span");
-            word.className = "word";
-            for (const ch of part) {
-              const span = document.createElement("span");
-              span.className = "ch"; span.textContent = ch; span.style.animationDelay = `${delay}ms`; delay += 38;
-              word.appendChild(span);
-            }
-            frag.appendChild(word);
-          });
-          child.replaceWith(frag);
-        } else if (child.nodeType === Node.ELEMENT_NODE) {
-          walk(child);
-        }
-      });
-    };
-    walk(visual);
-  }
-
   // ------------------------------------------------------------ scroll progress
   const progress = $("progress");
   const onScroll = () => {
@@ -226,6 +189,11 @@
       strip.appendChild(li);
     });
     setFeatured(0);
+    empty.querySelector(".suggestions")?.remove();
+    const list = document.createElement("div");
+    list.className = "suggestions";
+    prompts.slice(0, 3).forEach((p) => list.appendChild(askButton(p.q, p.q)));
+    empty.appendChild(list);
   }
 
   function setFeatured(idx) {
@@ -258,12 +226,11 @@
       $("modelName").textContent = h.llmConfigured ? h.model : "Offline";
       $("traceSource").textContent = source;
       const refLabel = h.sapMode === "Demo" ? "OEC COMPUTERS · SBODEMOUS" : `${h.sapLabel.split(" on ")[0]}`.toUpperCase();
-      $("refPill").textContent = refLabel;
       $("briefCompany").textContent = h.sapMode === "Demo" ? "OEC COMPUTERS" : refLabel;
       const companyCode = h.sapMode === "Demo" ? "SBODEMOUS" : (h.sapLabel.split(" on ")[0] || "—");
       $("sapCompany").textContent = companyCode;
       const demo = h.sapMode === "Demo";
-      $("stripSource").textContent = demo ? "Sample company, modelled on SBODEMOUS" : h.sapLabel;
+      $("stripSource").textContent = demo ? "OEC Computers, a sample company" : h.sapLabel;
       $("stripState").textContent = demo ? "Demo data" : "Live company";
       $("stripPill").classList.toggle("live", !demo);
       $("monNote").textContent = demo
@@ -613,12 +580,12 @@
 
   // ------------------------------------------------------------ chat
   const thread = $("thread");
-  const THREAD_START = thread.innerHTML;
+  const empty = $("empty");
   const input = $("input");
   const send = $("send");
 
   function addMessage(kind, html) {
-    $("empty")?.remove();
+    empty.remove();
     const el = document.createElement("div");
     el.className = `msg ${kind}`;
     const who = kind === "user" ? "YOU" : kind === "agent" ? "B1 AGENT" : "NOTICE";
@@ -787,7 +754,7 @@
     state.request?.abort();
     if (state.request) finishRequest(false);
     state.history = [];
-    thread.innerHTML = THREAD_START;
+    thread.replaceChildren(empty);
     highlightTools([]);
     resetTrace();
     monitorIdle();
@@ -796,7 +763,6 @@
 
   // ------------------------------------------------------------ boot
   if (matchMedia("(max-width: 980px)").matches) $("toolsBox").open = false;
-  revealTitle($("title"));
   setPrompts(PROMPTS);
   onScroll();
   loadHealth();

@@ -19,8 +19,8 @@
 <header class="nav" id="top">
   <div class="sap-strip">
     <div class="sap-strip-inner">
-      <span class="sap-brand"><strong>SAP Business One</strong> Service Layer v1</span>
-      <span class="sap-ctx" id="stripSource">Sample company, modelled on SBODEMOUS</span>
+      <span class="sap-brand"><strong>SAP Business One</strong></span>
+      <span class="sap-ctx" id="stripSource">OEC Computers, a sample company</span>
       <span class="sap-session" id="stripPill"><i></i><span id="stripState">Demo data</span></span>
     </div>
   </div>
@@ -55,46 +55,18 @@
     <button class="arrow left" id="prev" aria-label="Previous question">&larr;</button>
     <div class="hero-intro">
       <h1 id="pageTitle">An AI assistant for SAP Business One</h1>
-      <p>Ask in plain language and it reads the Service Layer to answer. <strong>Nothing is written to SAP until a person confirms it.</strong></p>
+      <p>Companies run sales, stock and accounting on SAP Business One. Ask a question in plain English and the assistant looks up the answer. <strong>Nothing is changed in SAP until a person confirms it.</strong></p>
     </div>
     <div class="featured" aria-live="polite">
       <p class="eyebrow gold" id="featuredTag">COLLECTIONS</p>
       <p class="featured-q" id="featuredQ">Who should I call first today about overdue invoices?</p>
-      <button class="btn-gold" id="featuredAsk">Ask this <span aria-hidden="true">&rarr;</span></button>
+      <button class="btn-gold" id="featuredAsk">See the answer <span aria-hidden="true">&rarr;</span></button>
     </div>
+    <p class="hero-note">Sample company data. No sign-up.</p>
     <button class="arrow right" id="next" aria-label="Next question">&rarr;</button>
     <span class="counter" id="counter">01 / 06</span>
   </div>
   <ul class="strip" id="strip" aria-label="Example questions"></ul>
-</section>
-
-<!-- Title block -->
-<section class="cream intro">
-  <div class="container">
-    <div class="ref-wrap"><span class="ref" id="refPill">OEC COMPUTERS · SBODEMOUS</span></div>
-    <div class="intro-grid">
-      <div>
-        <p class="eyebrow bronze">SAP BUSINESS ONE · AI AGENT</p>
-        <h2 class="reveal-title" id="title">Ask your ERP <em>anything</em>.</h2>
-        <p class="muted small">Service Layer · .NET 10 · Microsoft.Extensions.AI</p>
-      </div>
-      <div class="price">
-        <p class="eyebrow bronze">LANGUAGE MODEL</p>
-        <p class="price-value" id="modelName">—</p>
-        <div class="chips" id="modeChips">
-          <span class="chip" data-mode="Demo">DEMO · SBODEMOUS</span>
-          <span class="chip" data-mode="ServiceLayer">SERVICE LAYER</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="stats">
-      <div><p class="eyebrow bronze">TOOLS FOR THE AGENT</p><p class="stat" id="toolCount">14</p></div>
-      <div><p class="eyebrow bronze">MAX ROWS PER CALL</p><p class="stat">20</p></div>
-      <div><p class="eyebrow bronze">A PROPOSAL EXPIRES AFTER</p><p class="stat">30 <small>min</small></p></div>
-      <div><p class="eyebrow bronze">WRITES WITHOUT YOUR CLICK</p><p class="stat">0</p></div>
-    </div>
-  </div>
 </section>
 
 <!-- Daily brief: deterministic, works without an LLM -->
@@ -104,7 +76,7 @@
       <div>
         <p class="eyebrow bronze line">DAILY BRIEF · <span id="briefCompany">OEC COMPUTERS</span></p>
         <h2 class="section-title">Today, <em>at a glance</em>.</h2>
-        <p class="muted">Calculated in C# from the open documents. No language model involved.</p>
+        <p class="muted">What needs attention this morning, calculated from the company's records without AI.</p>
       </div>
       <p class="brief-date" id="briefDate">—</p>
     </div>
@@ -158,11 +130,11 @@
     <div class="conversation">
       <p class="eyebrow bronze line">ASSISTANT</p>
       <h2 class="section-title">The <em>conversation</em>.</h2>
-      <p class="lede">Collections, credit checks, stock and delivery dates, reorders, prices and quotations. The numbers come from SAP through tools and tested C#, not from the model's memory.</p>
+      <p class="lede">Ask about late payments, credit, stock, delivery dates, prices and quotations. The numbers come from the company's SAP data, not from the AI model's memory.</p>
 
       <div class="thread" id="thread" role="log" aria-label="Conversation">
         <div class="empty" id="empty">
-          <p class="serif-note">Start with a question, or pick one from the gallery above.</p>
+          <p class="serif-note">Type a question below, or try one of these.</p>
         </div>
       </div>
 
@@ -252,6 +224,34 @@
         </div>
         <a class="btn-mint" href="#assistant">Ask another question</a>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- Technical facts, for readers who want them -->
+<section class="cream intro">
+  <div class="container">
+    <div class="intro-grid">
+      <div>
+        <p class="eyebrow bronze">UNDER THE HOOD</p>
+        <h2 class="section-title" id="title">What it <em>runs on</em>.</h2>
+        <p class="muted small">.NET 10 · ASP.NET Core · Microsoft.Extensions.AI · SAP Service Layer (REST/OData) · <a href="https://github.com/Zadoque10/b1-agent">Source code</a></p>
+      </div>
+      <div class="price">
+        <p class="eyebrow bronze">LANGUAGE MODEL</p>
+        <p class="price-value" id="modelName">—</p>
+        <div class="chips" id="modeChips">
+          <span class="chip" data-mode="Demo">DEMO · SBODEMOUS</span>
+          <span class="chip" data-mode="ServiceLayer">SERVICE LAYER</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div><p class="eyebrow bronze">TOOLS FOR THE AGENT</p><p class="stat" id="toolCount">14</p></div>
+      <div><p class="eyebrow bronze">MAX ROWS PER CALL</p><p class="stat">20</p></div>
+      <div><p class="eyebrow bronze">A PROPOSAL EXPIRES AFTER</p><p class="stat">30 <small>min</small></p></div>
+      <div><p class="eyebrow bronze">WRITES WITHOUT YOUR CLICK</p><p class="stat">0</p></div>
     </div>
   </div>
 </section>

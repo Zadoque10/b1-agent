@@ -44,6 +44,7 @@
         while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
         const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
         const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
+        if (!body.length) continue;
         const [head, ...rest] = body;
         out.push("<div class=\"table-wrap\"><table><thead><tr>" + cells(head).map((c) => `<th>${c}</th>`).join("") + "</tr></thead><tbody>" +
           rest.map((r) => "<tr>" + cells(r).map((c) => `<td>${c}</td>`).join("") + "</tr>").join("") + "</tbody></table></div>");
@@ -58,7 +59,8 @@
         continue;
       }
       if (line.trim() === "") { i++; continue; }
-      const para = [];
+      // The first line always belongs to the paragraph: a stray "|" that opens no table must still move us forward.
+      const para = [lines[i++].replace(/^#+\s*/, "")];
       while (i < lines.length && lines[i].trim() !== "" && !/^\s*(\||[-*]\s|\d+\.\s)/.test(lines[i])) para.push(lines[i++].replace(/^#+\s*/, ""));
       out.push(`<p>${inline(para.join("<br>"))}</p>`);
     }
@@ -67,7 +69,7 @@
 
   async function getJson(url) {
     const res = await fetch(url);
-    if (!res.ok) throw new Error(`${url} returned ${res.status}`);
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || "");
     return res.json();
   }
 
@@ -117,7 +119,7 @@
     get_reorder_suggestions: () => [stockLevels()],
     get_item_price: (a) => [prices(a.itemCode), ...(a.cardCode ? [partner(a.cardCode)] : [])],
     get_daily_brief: () => [openDocs("Invoices"), lateOrders(), stockLevels(),
-      `BusinessPartners?$select=${BP_FIELDS}&$filter=CardType eq 'cCustomer' and CurrentAccountBalance gt 0&$orderby=CardCode`],
+      `BusinessPartners?$select=${BP_FIELDS}&$filter=CardType eq 'cCustomer' and (CurrentAccountBalance gt 0 or OpenOrdersBalance gt 0)&$orderby=CardCode`],
     prepare_sales_quotation: (a) => [partner(a.cardCode),
       ...(Array.isArray(a.lines) ? a.lines : []).flatMap((l) => [prices(l?.itemCode), stock(l?.itemCode), incoming(l?.itemCode)]),
       openDocs("Invoices", a.cardCode)]
@@ -283,10 +285,11 @@
   const form = $("connectForm");
 
   // <dialog> gives us the focus trap, Escape, an inert page behind it and focus back on the opening button.
-  $("openConnect").addEventListener("click", () => {
+  function openConnect() {
     drawer.showModal();
     (form.hidden ? $("disconnect") : form.elements.baseUrl).focus();
-  });
+  }
+  $("openConnect").addEventListener("click", openConnect);
   $("closeConnect").addEventListener("click", () => drawer.close());
   // The panel fills the dialog, so a press on the dialog element outside its box is a press on the backdrop.
   drawer.addEventListener("pointerdown", (e) => {
@@ -294,7 +297,10 @@
   });
 
   function showConnection(c) {
-    const customer = c.kind === "Customer";
+    const closed = c.closed === true;
+    const customer = c.kind === "Customer" && !closed;
+    state.customer = customer;
+    $("connClosed").hidden = !closed;
     $("connectedBox").hidden = !customer;
     form.hidden = customer;
     $("openConnect").hidden = !c.connectionsEnabled && !customer;
@@ -306,6 +312,16 @@
       $("connectedSub").textContent = `${c.host} · ${c.writesAllowed ? "quotations allowed after confirmation" : "read-only"}`;
     }
   }
+
+  const useDemoData = async () => {
+    await fetch("/api/connection", { method: "DELETE" }).catch(() => {});
+    await dataSourceChanged();
+  };
+  $("closedReconnect").addEventListener("click", () => openConnect());
+  $("closedDemo").addEventListener("click", useDemoData);
+
+  // A visitor's connection is closed after a while idle, so look again when they come back to the tab.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.customer) loadConnection(); });
 
   async function loadConnection() {
     try { showConnection(await getJson("/api/connection")); } catch { /* keep defaults */ }
@@ -352,8 +368,7 @@
   });
 
   $("disconnect").addEventListener("click", async () => {
-    await fetch("/api/connection", { method: "DELETE" }).catch(() => {});
-    await dataSourceChanged();
+    await useDemoData();
     if (!form.hidden) form.elements.baseUrl.focus();
   });
 
@@ -449,12 +464,12 @@
       $("creditCount").textContent = b.customersOverLimit.length;
       $("creditList").innerHTML = listItems(b.customersOverLimit.map((c) =>
         `<li><span>${esc(c.cardName)}</span><span>+${money(c.overBy)}</span></li>`), "Everyone is within limit.");
-    } catch {
+    } catch (e) {
       // Clear everything: figures from a previous company must not stay on screen.
       state.brief = null;
       ["briefDate", "agingOverdue", "lateCount", "reorderCount", "creditCount"].forEach((id) => ($(id).textContent = "—"));
       ["agingBar", "agingLegend", "lateList", "reorderList", "creditList"].forEach((id) => ($(id).innerHTML = ""));
-      $("agingSub").textContent = "The brief could not be loaded.";
+      $("agingSub").textContent = (e instanceof TypeError || !e.message) ? "The brief could not be loaded." : e.message;
       $("briefRetry").hidden = false;
     }
   }
@@ -533,9 +548,13 @@
       confirm.focus({ preventScroll: true });
       acting = false;
     };
+    // Tells the model what the person decided, unless this card belongs to a conversation that was cleared.
+    const history = state.history;
+    const remember = (content) => { if (history === state.history) history.push({ role: "assistant", content }); };
+
     const created = (docNum) => {
       finish("CREATED", `Created in ${p.target} as sales quotation #${docNum}.`);
-      state.history.push({ role: "assistant", content: `(The user confirmed the proposal. Sales quotation ${docNum} was created in SAP B1.)` });
+      remember(`(The user confirmed the proposal. Sales quotation ${docNum} was created in SAP B1.)`);
     };
     const expired = () => {
       if (!el.contains(actions)) return;
@@ -544,15 +563,20 @@
     };
     const expiry = setTimeout(expired, Math.max(0, expires - Date.now()));
 
+    // It may exist in SAP, so Confirm is not offered again. The reference is in the quotation's remarks.
+    const unknown = (detail) => finish("RESULT UNKNOWN", detail ||
+      `The quotation may or may not have been created. Look for "ref ${p.actionId}" in the quotation remarks in SAP before preparing another.`, true);
+
     // The reply to a confirmation got lost. Ask the server what happened instead of inviting a second quotation.
     const checkOutcome = async () => {
       try {
         const s = await getJson(`/api/actions/${encodeURIComponent(p.actionId)}`);
         if (s.created) created(s.created.docNum);
         else if (s.status === "Pending") canRetry("The connection dropped before the result came back. Check the sales quotations in SAP before confirming again.");
+        else if (s.status === "Unknown") unknown();
         else if (s.status === "Expired") expired();
         else if (s.status === "Cancelled") finish("DISCARDED", "Discarded. Nothing was created in SAP.");
-        else finish("NOT CLEAR", "The confirmation arrived, but its result is not known yet. Check the sales quotations in SAP before preparing another.", true);
+        else unknown();
       } catch {
         canRetry("Could not reach the server, so it is not clear whether the quotation was created. Check the sales quotations in SAP before confirming again.");
       }
@@ -570,11 +594,15 @@
         // On 502 SAP rejected the document; the proposal is still pending, so the user can retry.
         if (res.status === 502) canRetry(body.detail || "SAP rejected the quotation.");
         else if (!res.ok && expires <= Date.now()) expired();
-        else if (!res.ok) finish("CLOSED", body.detail || "This proposal can no longer be used.", true);
+        else if (!res.ok) {
+          const now = await getJson(`/api/actions/${encodeURIComponent(p.actionId)}`).catch(() => ({}));
+          if (now.status === "Unknown") unknown(body.detail);
+          else finish("CLOSED", body.detail || "This proposal can no longer be used.", true);
+        }
         else if (action === "confirm") created(body.docNum);
         else {
           finish("DISCARDED", "Discarded. Nothing was created in SAP.");
-          state.history.push({ role: "assistant", content: "(The user discarded the quotation proposal.)" });
+          remember("(The user discarded the quotation proposal.)");
         }
       } catch {
         await checkOutcome();
@@ -735,6 +763,7 @@
   function finishRequest(typed) {
     state.request = null;
     setBusy(false);
+    if (state.customer) loadConnection();
     // Keep typing on a desktop, but don't pop up the keyboard over the answer on a phone.
     if (typed && matchMedia("(pointer: fine)").matches) input.focus({ preventScroll: true });
   }

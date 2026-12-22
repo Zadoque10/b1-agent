@@ -311,6 +311,9 @@ summary.console-sub { cursor: pointer; min-height: 44px; display: list-item; ali
 .aging-legend li { font-size: 12px; color: var(--muted); }
 .aging-legend li b { display: block; font: 500 16px var(--display); color: var(--ink); margin-top: 3px; }
 .aging-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.conn-closed { margin-top: 24px; padding: 18px 20px; background: var(--paper); border-left: 3px solid var(--bronze); font-size: 15px; line-height: 1.6; }
+.conn-closed p { margin: 0 0 12px; }
+.conn-closed[hidden] { display: none; }
 .brief-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 16px; }
 .b-card { background: var(--paper); border-radius: 18px; padding: 24px; display: flex; flex-direction: column; box-shadow: 0 20px 40px -32px rgba(60, 40, 20, .45); }
 .b-card.dark-card { background: linear-gradient(180deg, #151310, #0a0a0a); color: var(--cream); }

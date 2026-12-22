@@ -34,10 +34,14 @@ builder.Services.AddRateLimiter(o =>
     }));
 });
 
+// A conversation is a few kilobytes. Kestrel's default would accept 30 MB from anyone.
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 1024 * 1024);
+
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseForwardedHeaders(ClientAddress.TunnelHeaders);
+app.Use(SecurityHeaders.Middleware);
 app.Use(CookieSessionKey.Middleware);
 app.UseRateLimiter();
 app.UseDefaultFiles();
@@ -132,10 +136,10 @@ app.Run();
 
 public sealed record ChatRequest(List<ChatTurn> Messages);
 
-public sealed record DataSourceView(string Kind, string Label, bool WritesAllowed, string? Host, string? CompanyDB, bool ConnectionsEnabled)
+public sealed record DataSourceView(string Kind, string Label, bool WritesAllowed, string? Host, string? CompanyDB, bool ConnectionsEnabled, bool Closed = false)
 {
     public static DataSourceView Of(SapDataSource s, bool enabled) =>
-        new(s.Kind, s.Label, s.WritesAllowed, s.Connection?.Host, s.Connection?.CompanyDB, enabled);
+        new(s.Kind, s.Label, s.WritesAllowed, s.Connection?.Host, s.Connection?.CompanyDB, enabled, s.IsClosed);
 }
 
 // Exposed for WebApplicationFactory in integration tests.

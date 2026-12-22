@@ -214,7 +214,7 @@ public class QuotationTests
     }
 
     private static WebApplicationFactory<Program> AppWith(IChatClient llm) =>
-        new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+        new TestApp().WithWebHostBuilder(b => b.ConfigureTestServices(s =>
         {
             s.AddChatClient(llm).UseFunctionInvocation();
             s.AddScoped<B1ChatAgent>();
@@ -256,7 +256,7 @@ public class QuotationTests
     [Fact]
     public async Task Brief_endpoint_works_without_an_LLM()
     {
-        await using var app = new WebApplicationFactory<Program>();
+        await using var app = new TestApp();
         var brief = await app.CreateClient().GetFromJsonAsync<JsonElement>("/api/brief");
 
         Assert.Equal(9, brief.GetProperty("overdueInvoices").GetInt32());

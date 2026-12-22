@@ -51,6 +51,9 @@ public sealed class ServiceLayerConnections : IAsyncDisposable
     }
 
     private readonly ConcurrentDictionary<string, Entry> _bySession = new();
+    // Sessions whose connection was closed for being idle, kept for a day (without credentials) so they can be told.
+    private static readonly TimeSpan RememberClosed = TimeSpan.FromDays(1);
+    private readonly ConcurrentDictionary<string, (ConnectionInfo Info, DateTimeOffset At)> _closed = new();
     private readonly Lock _gate = new();
     private readonly ConnectionOptions _options;
     private readonly SapB1Options _defaults;
@@ -124,6 +127,7 @@ public sealed class ServiceLayerConnections : IAsyncDisposable
             {
                 _bySession.TryGetValue(sessionKey, out previous);
                 _bySession[sessionKey] = new Entry(client, info, _time.GetUtcNow());
+                _closed.TryRemove(sessionKey, out _);
             }
         }
         if (full)
@@ -147,8 +151,17 @@ public sealed class ServiceLayerConnections : IAsyncDisposable
         return (entry.Client, entry.Info);
     }
 
+    /// <summary>The connection this session had until it was closed for being idle, if it has not disconnected since.</summary>
+    public ConnectionInfo? GetClosed(string? sessionKey)
+    {
+        if (sessionKey is null) return null;
+        if (_bySession.TryGetValue(sessionKey, out var entry)) return IsIdle(entry) ? entry.Info : null; // idle, not swept yet
+        return _closed.TryGetValue(sessionKey, out var closed) ? closed.Info : null;
+    }
+
     public async Task DisconnectAsync(string sessionKey)
     {
+        _closed.TryRemove(sessionKey, out _);
         if (_bySession.TryRemove(sessionKey, out var entry))
             await entry.Client.DisposeAsync();
     }
@@ -169,8 +182,19 @@ public sealed class ServiceLayerConnections : IAsyncDisposable
     private async Task SweepAsync()
     {
         foreach (var (key, entry) in _bySession)
-            if (IsIdle(entry) && _bySession.TryRemove(KeyValuePair.Create(key, entry))) // not a newer connection of the same session
-                await entry.Client.DisposeAsync();
+        {
+            if (!IsIdle(entry)) continue;
+            lock (_gate)
+            {
+                // Only this entry: the session may have connected again in the meantime.
+                if (!_bySession.TryRemove(KeyValuePair.Create(key, entry))) continue;
+                _closed[key] = (entry.Info, _time.GetUtcNow());
+            }
+            await entry.Client.DisposeAsync();
+        }
+
+        foreach (var (key, closed) in _closed)
+            if (_time.GetUtcNow() - closed.At > RememberClosed) _closed.TryRemove(key, out _);
     }
 
     /// <summary>Accepts "https://host:50000", ".../b1s/v1" or ".../b1s/v2/" and returns the API root with a trailing slash.</summary>

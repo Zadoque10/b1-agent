@@ -65,7 +65,7 @@ public class ConnectionTests
     [Fact]
     public async Task Connecting_to_a_private_address_is_refused_before_any_login()
     {
-        await using var app = new WebApplicationFactory<Program>();
+        await using var app = new TestApp();
         var response = await Browser(app).PostAsJsonAsync("/api/connection", new
         {
             baseUrl = "https://127.0.0.1:50000/b1s/v1", companyDB = "SBODEMOUS", userName = "manager", password = "x"
@@ -78,7 +78,7 @@ public class ConnectionTests
     [Fact]
     public async Task A_new_session_starts_on_demo_data()
     {
-        await using var app = new WebApplicationFactory<Program>();
+        await using var app = new TestApp();
         var view = await Browser(app).GetFromJsonAsync<JsonElement>("/api/connection");
 
         Assert.Equal("Demo", view.GetProperty("kind").GetString());
@@ -88,7 +88,7 @@ public class ConnectionTests
     [Fact]
     public async Task Session_cookie_is_HttpOnly_Secure_and_SameSite_strict()
     {
-        await using var app = new WebApplicationFactory<Program>();
+        await using var app = new TestApp();
         var response = await Browser(app).GetAsync("/api/health");
 
         var cookie = response.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith("b1agent.sid="));
@@ -174,6 +174,55 @@ public class ConnectionTests
         Assert.True(attempts[0].IsCompletedSuccessfully != attempts[1].IsCompletedSuccessfully);
     }
 
+    [Fact]
+    public async Task After_the_idle_time_a_visitor_is_told_and_never_sees_demo_data_as_their_own()
+    {
+        var time = new FakeTimeProvider(Demo.Now);
+        await using var app = new TestApp().WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+        {
+            s.AddSingleton<TimeProvider>(time);
+            s.AddSingleton(_ => Connections(time, () => ServiceLayer()));
+        }));
+        var browser = Browser(app);
+        (await browser.PostAsJsonAsync("/api/connection", Request)).EnsureSuccessStatusCode();
+        (await browser.GetAsync("/api/brief")).EnsureSuccessStatusCode();
+
+        time.Advance(TimeSpan.FromMinutes(45));
+
+        var brief = await browser.GetAsync("/api/brief");
+        Assert.Equal(HttpStatusCode.BadGateway, brief.StatusCode);
+        Assert.Contains("SBODEMOUS was closed", await brief.Content.ReadAsStringAsync());
+        var view = await browser.GetFromJsonAsync<JsonElement>("/api/connection");
+        Assert.Equal("Customer", view.GetProperty("kind").GetString());
+        Assert.True(view.GetProperty("closed").GetBoolean());
+
+        await browser.DeleteAsync("/api/connection");
+        Assert.Equal("Demo", (await browser.GetFromJsonAsync<JsonElement>("/api/connection")).GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public async Task The_page_issues_the_session_so_that_its_parallel_calls_share_it()
+    {
+        await using var app = new TestApp();
+        var browser = Browser(app);
+
+        var page = await browser.GetAsync("/");
+        var api = await browser.GetAsync("/api/health");
+
+        Assert.Contains("path=/;", page.Headers.GetValues("Set-Cookie").Single());
+        Assert.False(api.Headers.Contains("Set-Cookie"));
+    }
+
+    [Fact]
+    public async Task Pages_carry_a_policy_that_blocks_injected_script_and_framing()
+    {
+        await using var app = new TestApp();
+        var policy = (await Browser(app).GetAsync("/")).Headers.GetValues("Content-Security-Policy").Single();
+
+        Assert.Contains("script-src 'self';", policy);
+        Assert.Contains("frame-ancestors 'none'", policy);
+    }
+
     // ---------------------------------------------------------------- rate limiting
 
     [Theory]
@@ -181,7 +230,7 @@ public class ConnectionTests
     [InlineData("203.0.113.9", HttpStatusCode.TooManyRequests)]     // a direct caller cannot invent addresses
     public async Task The_visitor_address_header_is_believed_only_from_the_local_tunnel(string peer, HttpStatusCode expected)
     {
-        await using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        await using var app = new TestApp().WithWebHostBuilder(b =>
         {
             b.UseSetting("RateLimits:ConnectPerMinute", "1");
             b.ConfigureTestServices(s => s.AddSingleton<IStartupFilter>(new PeerAddress(IPAddress.Parse(peer))));

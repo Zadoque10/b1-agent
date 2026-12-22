@@ -60,10 +60,19 @@ public static class DependencyInjection
         // Per request: the session's own Service Layer if it connected one, else the default company.
         services.AddScoped(sp =>
         {
-            var connection = sp.GetRequiredService<ServiceLayerConnections>().Get(sp.GetRequiredService<ISapSessionKey>().Current);
+            var connections = sp.GetRequiredService<ServiceLayerConnections>();
+            var session = sp.GetRequiredService<ISapSessionKey>().Current;
+            var connection = connections.Get(session);
             if (connection is { } c)
                 return new SapDataSource("conn:" + c.Info.Id, "Customer", $"{c.Info.CompanyDB} on {c.Info.Host}",
                     c.Client, c.Client, c.Info.WritesAllowed, c.Info);
+
+            if (connections.GetClosed(session) is { } closed)
+            {
+                var stub = new ClosedSapClient(closed);
+                return new SapDataSource("conn:" + closed.Id, "Customer", $"{closed.CompanyDB} on {closed.Host}",
+                    stub, stub, closed.WritesAllowed, closed) { IsClosed = true };
+            }
 
             var options = sp.GetRequiredService<IOptions<SapB1Options>>().Value;
             var client = sp.GetRequiredKeyedService<object>(SapClientKey);

@@ -64,7 +64,7 @@ public class AgentTests
     [Fact]
     public async Task Chat_endpoint_returns_503_with_instructions_when_no_LLM_is_configured()
     {
-        await using var app = new WebApplicationFactory<Program>();
+        await using var app = new TestApp();
         var response = await app.CreateClient().PostAsJsonAsync("/api/chat", new { messages = new[] { new { role = "user", content = "hi" } } });
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
@@ -78,7 +78,7 @@ public class AgentTests
             ScriptedChatClient.ToolCall("get_open_invoices", new() { ["overdueOnly"] = true }),
             ScriptedChatClient.Text("Microchips and Norm Thompson have overdue invoices."));
 
-        await using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+        await using var app = new TestApp().WithWebHostBuilder(b => b.ConfigureTestServices(s =>
         {
             s.AddChatClient(llm).UseFunctionInvocation();
             s.AddScoped<B1ChatAgent>();
@@ -93,7 +93,7 @@ public class AgentTests
     }
 
     private static WebApplicationFactory<Program> AppWith(Action<IServiceCollection> configure) =>
-        new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureTestServices(configure));
+        new TestApp().WithWebHostBuilder(b => b.ConfigureTestServices(configure));
 
     [Fact]
     public async Task Chat_endpoint_answers_502_when_the_model_provider_fails()
@@ -116,7 +116,7 @@ public class AgentTests
     [InlineData("""{"messages":[{"content":"hi"},{"role":"user","content":"hi"}]}""")]
     public async Task Chat_endpoint_rejects_incomplete_messages(string json)
     {
-        await using var app = new WebApplicationFactory<Program>();
+        await using var app = new TestApp();
         var response = await app.CreateClient().PostAsync("/api/chat", new StringContent(json, System.Text.Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }

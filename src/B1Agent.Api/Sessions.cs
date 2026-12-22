@@ -17,10 +17,13 @@ public sealed class CookieSessionKey(IHttpContextAccessor accessor) : ISapSessio
 
     public string? Current => accessor.HttpContext?.Items[ItemKey] as string;
 
-    /// <summary>Reads the session cookie, or issues one, before the endpoints run.</summary>
+    /// <summary>
+    /// Reads the session cookie, or issues one. The page itself issues it: the page calls several endpoints at once,
+    /// and if each of them answered with a new id, the last answer would replace a session already in use.
+    /// </summary>
     public static async Task Middleware(HttpContext context, Func<Task> next)
     {
-        if (context.Request.Path.StartsWithSegments("/api"))
+        if (context.Request.Path.StartsWithSegments("/api") || context.Request.Path.Value is "/" or "/index.html")
         {
             var id = context.Request.Cookies[CookieName];
             if (id is not { Length: 43 })
@@ -32,7 +35,7 @@ public sealed class CookieSessionKey(IHttpContextAccessor accessor) : ISapSessio
                     Secure = true,
                     SameSite = SameSiteMode.Strict,
                     IsEssential = true,
-                    Path = "/api"
+                    Path = "/"
                 });
             }
             context.Items[ItemKey] = id;
